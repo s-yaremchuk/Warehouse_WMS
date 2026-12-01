@@ -33,3 +33,4 @@ Thumbs.db
 
 # Database / Docker data
 postgres_data/
+.local-test/

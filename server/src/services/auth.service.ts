@@ -2,6 +2,7 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { prisma, config } from '../config/index.js';
 import { Role } from '@prisma/client';
+import { AppError } from '../utils/app-error.js';
 
 export class AuthService {
   static async login(email: string, password: string) {
@@ -10,12 +11,12 @@ export class AuthService {
     });
 
     if (!user || !user.isActive) {
-      throw new Error('Невірний логін або пароль, або обліковий запис деактивовано');
+      throw new AppError('Невірний логін або пароль, або обліковий запис деактивовано', 401);
     }
 
     const isValid = await bcrypt.compare(password, user.passwordHash);
     if (!isValid) {
-      throw new Error('Невірний логін або пароль');
+      throw new AppError('Невірний логін або пароль', 401);
     }
 
     const payload = {
@@ -67,9 +68,10 @@ export class AuthService {
 
       return {
         accessToken: newAccessToken,
+        user: payload,
       };
     } catch {
-      throw new Error('Недійсний токен оновлення');
+      throw new AppError('Недійсний токен оновлення', 401);
     }
   }
 }

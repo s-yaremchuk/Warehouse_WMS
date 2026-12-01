@@ -1,5 +1,6 @@
 import { prisma } from '../config/index.js';
 import { ZoneType } from '@prisma/client';
+import { AppError } from '../utils/app-error.js';
 
 export class LocationService {
   static async getAll(zone?: ZoneType) {
@@ -35,7 +36,7 @@ export class LocationService {
         },
       },
     });
-    if (!loc) throw new Error('Комірку не знайдено');
+    if (!loc) throw new AppError('Комірку не знайдено', 404);
     return loc;
   }
 
@@ -54,7 +55,7 @@ export class LocationService {
         },
       },
     });
-    if (!loc) throw new Error(`Комірку зі штрихкодом ${barcode} не знайдено`);
+    if (!loc) throw new AppError(`Комірку зі штрихкодом ${barcode} не знайдено`, 404);
     return loc;
   }
 

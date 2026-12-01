@@ -3,7 +3,7 @@ import { OutboundController } from '../controllers/outbound.controller.js';
 import { authenticate } from '../middlewares/auth.middleware.js';
 import { authorize } from '../middlewares/rbac.middleware.js';
 import { validateBody } from '../middlewares/validate.middleware.js';
-import { OutboundOrderCreateSchema, OutboundPickLineSchema } from '../schemas/index.js';
+import { OutboundOrderCreateSchema, OutboundPickLineSchema, OutboundCancelSchema, OutboundReturnSchema } from '../schemas/index.js';
 import { Role } from '@prisma/client';
 
 const router = Router();
@@ -16,5 +16,7 @@ router.post('/', authorize([Role.ADMIN, Role.MANAGER]), validateBody(OutboundOrd
 router.post('/:id/allocate', authorize([Role.ADMIN, Role.MANAGER]), OutboundController.allocateOrder);
 router.post('/:id/pick', authorize([Role.ADMIN, Role.MANAGER, Role.OPERATOR]), validateBody(OutboundPickLineSchema), OutboundController.pickLine);
 router.patch('/:id/dispatch', authorize([Role.ADMIN, Role.MANAGER]), OutboundController.dispatchOrder);
+router.patch('/:id/cancel', authorize([Role.ADMIN, Role.MANAGER]), validateBody(OutboundCancelSchema), OutboundController.cancelOrder);
+router.post('/:id/returns', authorize([Role.ADMIN, Role.MANAGER, Role.OPERATOR]), validateBody(OutboundReturnSchema), OutboundController.returnStock);
 
 export default router;

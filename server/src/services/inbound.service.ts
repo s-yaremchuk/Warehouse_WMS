@@ -1,6 +1,8 @@
 import { prisma } from '../config/index.js';
 import { MovementType, OrderStatus, ZoneType, BatchStatus } from '@prisma/client';
 import { Decimal } from '@prisma/client/runtime/library';
+import { AppError } from '../utils/app-error.js';
+import { inventoryTransaction } from '../utils/transaction.js';
 
 export class InboundService {
   static async getAllOrders() {
@@ -29,7 +31,7 @@ export class InboundService {
         },
       },
     });
-    if (!order) throw new Error('Документ надходження не знайдено');
+    if (!order) throw new AppError('Документ надходження не знайдено', 404);
     return order;
   }
 
@@ -67,37 +69,51 @@ export class InboundService {
     userId: string;
   }) {
     const qtyDecimal = new Decimal(data.receivedQty);
+    if (!qtyDecimal.isFinite() || !qtyDecimal.greaterThan(0) || qtyDecimal.decimalPlaces() > 3) {
+      throw new AppError('Кількість має бути додатною, до трьох десяткових знаків', 400);
+    }
+    const expiryDate = new Date(data.expiryDate);
+    const manufactureDate = data.manufactureDate ? new Date(data.manufactureDate) : null;
+    if (!Number.isFinite(expiryDate.getTime()) || expiryDate <= new Date()) throw new AppError('Термін придатності має бути в майбутньому');
+    if (manufactureDate && (!Number.isFinite(manufactureDate.getTime()) || manufactureDate > new Date() || manufactureDate >= expiryDate)) {
+      throw new AppError('Некоректна дата виробництва');
+    }
 
-    return prisma.$transaction(async (tx) => {
+    return inventoryTransaction(async (tx) => {
       // 1. Отримуємо рядок накладної
       const line = await tx.inboundLine.findUnique({
         where: { id: data.lineId },
-        include: { order: true, product: true },
+        include: { order: true, product: true, batch: true },
       });
 
-      if (!line) throw new Error('Рядок документа надходження не знайдено');
-      if (line.order.status === OrderStatus.COMPLETED) {
-        throw new Error('Документ уже виконано');
+      if (!line) throw new AppError('Рядок документа надходження не знайдено', 404);
+      if (line.order.status === OrderStatus.COMPLETED || line.order.status === OrderStatus.CANCELLED) {
+        throw new AppError('Документ уже закрито');
+      }
+      if (line.receivedQty.plus(qtyDecimal).greaterThan(line.expectedQty)) {
+        throw new AppError('Кількість перевищує залишок до приймання');
+      }
+      // A line represents one lot. Never silently replace the lot of earlier receipts.
+      if (line.batch && line.batch.batchNumber !== data.batchNumber) {
+        throw new AppError('Позиція вже приймалася з іншою партією. Для нової партії створіть окрему позицію надходження');
       }
 
       // 2. Визначаємо комірку зони приймання (RECEIVING)
       let locationId = data.receivingLocationId;
       if (!locationId) {
-        let receivingLoc = await tx.location.findFirst({
+        const receivingLoc = await tx.location.findFirst({
           where: { zone: ZoneType.RECEIVING, isBlocked: false },
+          orderBy: { code: 'asc' },
         });
 
         if (!receivingLoc) {
-          // Якщо зони ще нема, створимо дефолтну комірку приймання
-          receivingLoc = await tx.location.create({
-            data: {
-              code: 'RCV-01',
-              barcode: 'LOC-RCV-01',
-              zone: ZoneType.RECEIVING,
-            },
-          });
+          throw new AppError('Створіть і розблокуйте комірку в зоні приймання');
         }
         locationId = receivingLoc.id;
+      }
+      const receivingLocation = await tx.location.findUnique({ where: { id: locationId } });
+      if (!receivingLocation || receivingLocation.isBlocked || receivingLocation.zone !== ZoneType.RECEIVING) {
+        throw new AppError('Приймання можливе лише у відкриту комірку зони приймання');
       }
 
       // 3. Знаходимо або створюємо партію
@@ -115,12 +131,15 @@ export class InboundService {
           data: {
             productId: line.productId,
             batchNumber: data.batchNumber,
-            expiryDate: new Date(data.expiryDate),
-            manufactureDate: data.manufactureDate ? new Date(data.manufactureDate) : null,
+            expiryDate,
+            manufactureDate,
             status: BatchStatus.ACTIVE,
           },
         });
+      } else if (batch.expiryDate.toISOString().slice(0, 10) !== expiryDate.toISOString().slice(0, 10)) {
+        throw new AppError('Для цієї партії вже вказано інший термін придатності');
       }
+      if (batch.status !== BatchStatus.ACTIVE) throw new AppError('Приймання заблокованої або карантинної партії недоступне');
 
       // 4. Оновлюємо рядок документа
       await tx.inboundLine.update({
@@ -168,11 +187,8 @@ export class InboundService {
         where: { orderId: line.orderId },
       });
 
-      const isAllReceived = allLines.every((l) =>
-        (l.id === line.id ? l.receivedQty.plus(qtyDecimal) : l.receivedQty).greaterThanOrEqualTo(
-          l.expectedQty
-        )
-      );
+      // These rows already contain the increment made above.
+      const isAllReceived = allLines.every((l) => l.receivedQty.greaterThanOrEqualTo(l.expectedQty));
 
       if (isAllReceived) {
         await tx.inboundOrder.update({

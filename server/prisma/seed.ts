@@ -1,8 +1,14 @@
-import { PrismaClient, Role, ZoneType, BatchStatus, MovementType, OrderStatus } from '@prisma/client';
+import { Role, ZoneType, BatchStatus } from '@prisma/client';
 import bcrypt from 'bcryptjs';
 import { Decimal } from '@prisma/client/runtime/library';
+import { InboundService } from '../src/services/inbound.service.js';
+import { StockService } from '../src/services/stock.service.js';
+import { QualityService } from '../src/services/quality.service.js';
+import { verifyDemoData } from './demo-validation.js';
+import { randomUUID } from 'node:crypto';
+import { OutboundService } from '../src/services/outbound.service.js';
+import { prisma } from '../src/config/index.js';
 
-const prisma = new PrismaClient();
 
 async function main() {
   console.log('🌱 Початок генерації розширеного набору Mock-даних для WMS...');
@@ -109,7 +115,7 @@ async function main() {
     data: { name: 'ТОВ "Біолік"', contactInfo: '+380 57 700-34-45, м. Харків' },
   });
 
-  console.log('✅ Створено категорії та 6 перевірених постачальників');
+  console.log('✅ Створено категорії та 6 демонстраційних постачальників');
 
   // 5. Номенклатура товарів (15 позицій)
   const productsData = [
@@ -187,505 +193,163 @@ async function main() {
 
   console.log(`✅ Створено ${locationsData.length} комірок складу за 5 функціональними зонами`);
 
-  // 7. Товарні партії (Batches) з різними датами для повноцінної перевірки FEFO
-  const now = new Date();
+  // Початкові залишки мають власні події інвентаризації. Подальші зміни
+  // виконуються тільки сервісами застосунку, включно з резервами та якістю.
+  const day = (offset: number) => {
+    const date = new Date(); date.setUTCHours(12, 0, 0, 0);
+    date.setUTCDate(date.getUTCDate() + offset); return date;
+  };
+  const opening: Array<[string, string, string, number, number, BatchStatus?]> = [
+    ['MED-001', 'LOT-PARA-SOON', 'PCK-01', 60, 8],
+    ['MED-001', 'LOT-PARA-NORMAL', 'A-01-01', 240, 90],
+    ['MED-001', 'LOT-PARA-FRESH', 'A-01-02', 500, 600],
+    ['MED-002', 'LOT-IBU-SOON', 'PCK-02', 100, 22],
+    ['MED-002', 'LOT-IBU-FRESH', 'A-02-01', 350, 550],
+    ['MED-003', 'LOT-AMOX-QUARANTINE', 'QRN-01', 60, 360, BatchStatus.QUARANTINE],
+    ['MED-003', 'LOT-AMOX-ACTIVE', 'A-02-02', 200, 400],
+    ['MED-004', 'LOT-SPRAY-01', 'PCK-03', 85, 180],
+    ['MED-005', 'LOT-ASPIRIN-01', 'A-01-03', 40, 420],
+    ['MLK-001', 'LOT-MILK-SOON', 'PCK-04', 150, 4],
+    ['MLK-001', 'LOT-MILK-FRESH', 'B-01-01', 400, 80],
+    ['MLK-002', 'LOT-KEFIR-ACTIVE', 'PCK-05', 48, 12],
+    ['MLK-002', 'LOT-KEFIR-EXPIRED', 'QRN-01', 24, -5, BatchStatus.EXPIRED],
+    ['MLK-003', 'LOT-BUTTER-01', 'B-01-02', 125, 65],
+    ['MLK-004', 'LOT-YOGURT-01', 'B-01-02', 36, 9],
+    ['GRC-001', 'LOT-COFFEE-01', 'B-02-01', 72.5, 240],
+    ['GRC-002', 'LOT-TEA-01', 'B-02-01', 120, 300],
+    ['GRC-003', 'LOT-OIL-01', 'B-02-02', 180, 270],
+    ['CHM-001', 'LOT-ANTISEPTIC-01', 'A-03-01', 75, 500],
+    ['MED-EXP-1', 'LOT-MASK-01', 'A-03-01', 240, 700],
+    ['MED-EXP-2', 'LOT-GLOVE-01', 'A-03-01', 160, 650],
+    ['MED-EXP-1', 'LOT-MASK-BLOCKED', 'QRN-02', 12, 200, BatchStatus.BLOCKED],
+    ['MED-005', 'LOT-ASPIRIN-BLOCKED-LOCATION', 'A-01-03', 15, 120],
+  ];
+  for (const [sku, lot, locationCode, quantity, expiryDays, status = BatchStatus.ACTIVE] of opening) {
+    const batch = await prisma.batch.create({ data: {
+      productId: products[sku].id, batchNumber: lot, expiryDate: day(expiryDays),
+      manufactureDate: day(-180), status,
+      supplierId: sku.startsWith('MLK') ? suppGalychyna.id : sku.startsWith('GRC') ? suppChumak.id : suppFarmak.id,
+    } });
+    await StockService.adjust({ batchId: batch.id, locationId: locations[locationCode].id,
+      newQuantity: quantity, userId: admin.id, reason: 'Початковий перерахунок демонстраційного складу' });
+  }
+  await prisma.location.update({ where: { id: locations['A-01-03'].id }, data: { isBlocked: true } });
 
-  const addDays = (d: number) => {
-    const res = new Date(now);
-    res.setDate(now.getDate() + d);
-    return res;
+  // Приймання: завершений, частково прийнятий і ще не розпочатий документи.
+  const inbound = async (number: string, note: string, lines: Array<[string, number]>) => InboundService.createOrder({
+    documentNumber: number, note,
+    lines: lines.map(([sku, expectedQty]) => ({ productId: products[sku].id, expectedQty })),
+  });
+  const received = await inbound('INB-DEMO-001', 'Поставка бакалії: прийнято, частину вже розміщено на зберігання', [['GRC-001', 12.5], ['GRC-002', 40]]);
+  for (const line of received.lines) {
+    const result = await InboundService.receiveLine({
+      lineId: line.id, batchNumber: line.product.sku === 'GRC-001' ? 'LOT-COFFEE-INBOUND' : 'LOT-TEA-INBOUND',
+      expiryDate: day(365).toISOString(), receivedQty: line.expectedQty.toNumber(),
+      receivingLocationId: locations['RCV-01'].id, userId: operator1.id,
+    });
+    await StockService.transfer({ batchId: result.batch.id, sourceLocationId: locations['RCV-01'].id,
+      targetLocationId: locations['B-02-01'].id, quantity: line.product.sku === 'GRC-001' ? 10 : 30,
+      userId: operator1.id, note: 'Розміщення після приймання; залишок у RCV-01 готовий для демонстрації сканера' });
+  }
+  const partial = await inbound('INB-DEMO-002', 'Часткове надходження: доприйміть молоко й антисептик у будь-яку відкриту комірку приймання', [['MLK-001', 60], ['CHM-001', 30]]);
+  const milkLine = partial.lines.find((line) => line.product.sku === 'MLK-001')!;
+  await InboundService.receiveLine({ lineId: milkLine.id, batchNumber: 'LOT-MILK-INBOUND',
+    expiryDate: day(45).toISOString(), receivedQty: 20, receivingLocationId: locations['RCV-02'].id, userId: operator2.id });
+  await inbound('INB-DEMO-003', 'Очікувана поставка: дві позиції для демонстрації приймання з нуля', [['MED-002', 50], ['MLK-003', 25]]);
+  await StockService.transfer({ batchId: (await prisma.batch.findUniqueOrThrow({ where: { productId_batchNumber: { productId: products['GRC-001'].id, batchNumber: 'LOT-COFFEE-01' } } })).id,
+    sourceLocationId: locations['B-02-01'].id, targetLocationId: locations['PCK-05'].id,
+    quantity: 5.125, userId: operator1.id, note: 'Поповнення комірки відбору; приклад дробової кількості' });
+
+  const outbound = async (number: string, note: string, lines: Array<[string, number]>) => OutboundService.createOrder({
+    documentNumber: number, note, lines: lines.map(([sku, requestedQty]) => ({ productId: products[sku].id, requestedQty })),
+  });
+  const plan = async (number: string, note: string, lines: Array<[string, number]>) => {
+    const order = await outbound(number, note, lines);
+    return OutboundService.allocateOrder(order.id, manager1.id);
+  };
+  const pickAll = async (order: Awaited<ReturnType<typeof plan>>) => {
+    for (const line of order.lines) for (const allocation of line.allocations) {
+      await OutboundService.pickLine({ orderId: order.id, lineId: line.id, batchId: allocation.batchId,
+        locationId: allocation.locationId, pickedQty: allocation.allocatedQty.toNumber(), userId: operator2.id });
+    }
+  };
+  const ship = async (number: string, note: string, sku: string, quantity: number) => {
+    const order = await plan(number, note, [[sku, quantity]]);
+    await pickAll(order); await OutboundService.dispatchOrder(order.id, manager1.id); return order;
+  };
+  const returnGoods = async (order: Awaited<ReturnType<typeof plan>>, quantity: number, reason: string, target = 'QRN-01') => {
+    const id = randomUUID();
+    await OutboundService.returnStock({ orderId: order.id, allocationId: order.lines[0].allocations[0].id,
+      requestId: id, targetLocationId: locations[target].id, quantity, reason, userId: operator1.id });
+    return id;
+  };
+  const inspect = async (returnId: string, quantity: number, decision: 'APPROVE' | 'REJECT', note: string) => {
+    await QualityService.inspect({ returnId, requestId: randomUUID(), quantity, decision,
+      ...(decision === 'APPROVE' ? { targetLocationId: locations['A-02-02'].id } : {}),
+      checks: { identityMatched: true, packagingIntact: decision === 'APPROVE', conditionAcceptable: decision === 'APPROVE' },
+      note, inspectorId: manager2.id });
+  };
+  const writeOff = async (returnId: string, quantity: number, reason: string) => {
+    await QualityService.writeOff({ returnId, requestId: randomUUID(), quantity, reason, userId: manager2.id });
   };
 
-  const batchesData = [
-    // Парацетамол: 3 партії (одна критична спливає через 8 днів, друга через 40 днів, третя свіжа на 2 роки)
-    {
-      productId: products['MED-001'].id,
-      batchNumber: 'LOT-PARA-2401',
-      manufactureDate: new Date('2024-03-01'),
-      expiryDate: addDays(8), // КРИТИЧНО ДЛЯ FEFO: 8 днів!
-      supplierId: suppFarmak.id,
-      status: BatchStatus.ACTIVE,
-      locationCode: 'PCK-01',
-      qty: 120,
-      reserved: 20,
-    },
-    {
-      productId: products['MED-001'].id,
-      batchNumber: 'LOT-PARA-2503',
-      manufactureDate: new Date('2025-05-10'),
-      expiryDate: addDays(45), // Помірна тривалість
-      supplierId: suppFarmak.id,
-      status: BatchStatus.ACTIVE,
-      locationCode: 'A-01-01',
-      qty: 400,
-      reserved: 0,
-    },
-    {
-      productId: products['MED-001'].id,
-      batchNumber: 'LOT-PARA-2601',
-      manufactureDate: new Date('2026-01-15'),
-      expiryDate: addDays(600), // Свіжа партія
-      supplierId: suppDarnytsia.id,
-      status: BatchStatus.ACTIVE,
-      locationCode: 'A-01-02',
-      qty: 800,
-      reserved: 0,
-    },
+  await ship('OUT-DEMO-101', 'Відвантажено: доступне оформлення нового повернення від клієнта', 'MED-002', 20);
+  const pending = await ship('OUT-DEMO-201', 'Повернення спрею: очікує первинного контролю якості', 'MED-004', 12);
+  await returnGoods(pending, 6, 'Клієнт повернув зайві упаковки; стан ще не перевіряли');
+  const mixed = await ship('OUT-DEMO-202', 'Частковий контроль молока: 3 допущено, 4 відхилено, 2 списано, 3 ще очікують', 'MLK-001', 24);
+  const mixedReturn = await returnGoods(mixed, 10, 'Повернення з магазину після пошкодження транспортної тари');
+  await inspect(mixedReturn, 3, 'APPROVE', 'Ідентичність, герметичність і стан підтверджено; допущено до повторного відбору');
+  await inspect(mixedReturn, 4, 'REJECT', 'Порушено герметичність упаковки; повторна реалізація неможлива');
+  await writeOff(mixedReturn, 2, 'Дві пошкоджені упаковки молока вилучено та передано на утилізацію');
+  const approved = await ship('OUT-DEMO-203', 'Повернення ібупрофену повністю перевірено та повернуто у доступні залишки', 'MED-002', 8);
+  const approvedReturn = await returnGoods(approved, 4, 'Клієнт помилково замовив більшу кількість');
+  await inspect(approvedReturn, 4, 'APPROVE', 'Упаковки цілі, партія і термін придатності збігаються; товар допущено');
+  const rejected = await ship('OUT-DEMO-204', 'Відхилені маски очікують підтвердження списання', 'MED-EXP-1', 12);
+  const rejectedReturn = await returnGoods(rejected, 8, 'Пошкоджено індивідуальне пакування під час доставки');
+  await inspect(rejectedReturn, 8, 'REJECT', 'Порушена цілісність упаковок; товар залишено в карантині для списання');
+  const partialOff = await ship('OUT-DEMO-205', 'Рукавички відхилено: 2 упаковки списано, 4 залишилися до списання', 'MED-EXP-2', 10);
+  const partialOffReturn = await returnGoods(partialOff, 6, 'Виявлено сліди намокання картонних коробок');
+  await inspect(partialOffReturn, 6, 'REJECT', 'Пошкоджена упаковка й сумнівний стан; усі повернені упаковки відхилено');
+  await writeOff(partialOffReturn, 2, 'Мокрі упаковки рукавичок фізично вилучено з карантинної комірки');
+  const fullyOff = await ship('OUT-DEMO-206', 'Повернену олію повністю списано; історія збережена', 'GRC-003', 8);
+  const fullyOffReturn = await returnGoods(fullyOff, 3, 'Пляшки протікають після транспортування');
+  await inspect(fullyOffReturn, 3, 'REJECT', 'Пошкоджено кришки, виявлено протікання; товар непридатний');
+  await writeOff(fullyOffReturn, 3, 'Три негерметичні пляшки олії вилучено з карантину та утилізовано');
 
-    // Ібупрофен: 2 партії
-    {
-      productId: products['MED-002'].id,
-      batchNumber: 'LOT-IBU-9902',
-      manufactureDate: new Date('2024-08-01'),
-      expiryDate: addDays(22), // Спливає через 22 дні!
-      supplierId: suppDarnytsia.id,
-      status: BatchStatus.ACTIVE,
-      locationCode: 'PCK-02',
-      qty: 90,
-      reserved: 10,
-    },
-    {
-      productId: products['MED-002'].id,
-      batchNumber: 'LOT-IBU-0014',
-      manufactureDate: new Date('2026-02-01'),
-      expiryDate: addDays(550),
-      supplierId: suppDarnytsia.id,
-      status: BatchStatus.ACTIVE,
-      locationCode: 'A-02-01',
-      qty: 350,
-      reserved: 0,
-    },
+  const cancelled = await plan('OUT-DEMO-301', 'Скасовано без відбору: всі резерви автоматично звільнено', [['MED-EXP-1', 10]]);
+  await OutboundService.cancelOrder(cancelled.id, manager1.id, 'Клієнт скасував замовлення до початку комплектації');
+  const cancelledPicked = await plan('OUT-DEMO-302', 'Скасовано після часткового відбору: повернено 3 із 12, ще 9 потрібно повернути', [['MED-001', 30]]);
+  const allocation = cancelledPicked.lines[0].allocations[0];
+  await OutboundService.pickLine({ orderId: cancelledPicked.id, lineId: allocation.lineId,
+    batchId: allocation.batchId, locationId: allocation.locationId, pickedQty: 12, userId: operator2.id });
+  await OutboundService.cancelOrder(cancelledPicked.id, manager1.id, 'Покупець змінив дату поставки; резерв решти товару звільнено');
+  await returnGoods(cancelledPicked, 3, 'Три цілі упаковки фактично повернуто на склад', 'PCK-01');
+  const cancelledReturned = await plan('OUT-DEMO-303', 'Скасовано: весь відібраний товар фізично повернуто на склад', [['GRC-001', 2.5]]);
+  const coffeeAllocation = cancelledReturned.lines[0].allocations[0];
+  await OutboundService.pickLine({ orderId: cancelledReturned.id, lineId: coffeeAllocation.lineId,
+    batchId: coffeeAllocation.batchId, locationId: coffeeAllocation.locationId, pickedQty: 1.25, userId: operator1.id });
+  await OutboundService.cancelOrder(cancelledReturned.id, manager1.id, 'Заміна асортименту за запитом клієнта');
+  await returnGoods(cancelledReturned, 1.25, 'Відібрану каву повернуто в цілих упаковках', 'B-02-01');
 
-    // Амоксицилін: 1 партія на карантині (надійшла без сертифіката аналізу)
-    {
-      productId: products['MED-003'].id,
-      batchNumber: 'LOT-AMOX-Q77',
-      manufactureDate: new Date('2026-01-10'),
-      expiryDate: addDays(360),
-      supplierId: suppHalych.id,
-      status: BatchStatus.QUARANTINE, // КАРАНТИН!
-      locationCode: 'QRN-01',
-      qty: 150,
-      reserved: 0,
-    },
-    {
-      productId: products['MED-003'].id,
-      batchNumber: 'LOT-AMOX-STD1',
-      manufactureDate: new Date('2025-11-20'),
-      expiryDate: addDays(400),
-      supplierId: suppHalych.id,
-      status: BatchStatus.ACTIVE,
-      locationCode: 'A-02-02',
-      qty: 200,
-      reserved: 0,
-    },
-
-    // Спрей Евказолін: партія в зоні відбору
-    {
-      productId: products['MED-004'].id,
-      batchNumber: 'LOT-EVC-554',
-      manufactureDate: new Date('2025-06-01'),
-      expiryDate: addDays(180),
-      supplierId: suppFarmak.id,
-      status: BatchStatus.ACTIVE,
-      locationCode: 'PCK-03',
-      qty: 85,
-      reserved: 0,
-    },
-
-    // Молоко: ультракороткі терміни
-    {
-      productId: products['MLK-001'].id,
-      batchNumber: 'LOT-MLK-EXP-SOON',
-      manufactureDate: new Date('2026-10-01'),
-      expiryDate: addDays(4), // Спливає через 4 дні!
-      supplierId: suppGalychyna.id,
-      status: BatchStatus.ACTIVE,
-      locationCode: 'PCK-04',
-      qty: 95,
-      reserved: 30,
-    },
-    {
-      productId: products['MLK-001'].id,
-      batchNumber: 'LOT-MLK-FRESH',
-      manufactureDate: new Date('2026-10-18'),
-      expiryDate: addDays(80),
-      supplierId: suppGalychyna.id,
-      status: BatchStatus.ACTIVE,
-      locationCode: 'B-01-01',
-      qty: 400,
-      reserved: 0,
-    },
-
-    // Кефір
-    {
-      productId: products['MLK-002'].id,
-      batchNumber: 'LOT-KEF-1102',
-      manufactureDate: new Date('2026-10-12'),
-      expiryDate: addDays(12), // Спливає через 12 днів
-      supplierId: suppGalychyna.id,
-      status: BatchStatus.ACTIVE,
-      locationCode: 'PCK-05',
-      qty: 60,
-      reserved: 0,
-    },
-
-    // Масло Селянське
-    {
-      productId: products['MLK-003'].id,
-      batchNumber: 'LOT-BTR-708',
-      manufactureDate: new Date('2026-09-01'),
-      expiryDate: addDays(60),
-      supplierId: suppGalychyna.id,
-      status: BatchStatus.ACTIVE,
-      locationCode: 'B-01-02',
-      qty: 180,
-      reserved: 0,
-    },
-
-    // Кава в зернах (довготривале зберігання)
-    {
-      productId: products['GRC-001'].id,
-      batchNumber: 'LOT-COF-2026-A',
-      manufactureDate: new Date('2026-08-15'),
-      expiryDate: addDays(700),
-      supplierId: suppChumak.id,
-      status: BatchStatus.ACTIVE,
-      locationCode: 'B-02-01',
-      qty: 85,
-      reserved: 5,
-    },
-
-    // Олія соняшникова
-    {
-      productId: products['GRC-003'].id,
-      batchNumber: 'LOT-OIL-091',
-      manufactureDate: new Date('2026-07-01'),
-      expiryDate: addDays(330),
-      supplierId: suppChumak.id,
-      status: BatchStatus.ACTIVE,
-      locationCode: 'B-02-02',
-      qty: 240,
-      reserved: 0,
-    },
-
-    // Антисептик Стерилліум
-    {
-      productId: products['CHM-001'].id,
-      batchNumber: 'LOT-STER-889',
-      manufactureDate: new Date('2025-10-01'),
-      expiryDate: addDays(400),
-      supplierId: suppBiolik.id,
-      status: BatchStatus.ACTIVE,
-      locationCode: 'A-03-01',
-      qty: 160,
-      reserved: 0,
-    },
-
-    // Маски медичні
-    {
-      productId: products['MED-EXP-1'].id,
-      batchNumber: 'LOT-MSK-2025',
-      manufactureDate: new Date('2025-01-10'),
-      expiryDate: addDays(900),
-      supplierId: suppBiolik.id,
-      status: BatchStatus.ACTIVE,
-      locationCode: 'A-01-03',
-      qty: 500,
-      reserved: 0,
-    },
-  ];
-
-  const batches: Record<string, any> = {};
-
-  for (const b of batchesData) {
-    const batch = await prisma.batch.create({
-      data: {
-        productId: b.productId,
-        batchNumber: b.batchNumber,
-        manufactureDate: b.manufactureDate,
-        expiryDate: b.expiryDate,
-        supplierId: b.supplierId,
-        status: b.status,
-      },
-    });
-    batches[b.batchNumber] = batch;
-
-    // Фізичний залишок у комірці
-    await prisma.stockItem.create({
-      data: {
-        batchId: batch.id,
-        locationId: locations[b.locationCode].id,
-        quantity: new Decimal(b.qty),
-        reservedQuantity: new Decimal(b.reserved),
-      },
-    });
+  await outbound('OUT-DEMO-401', 'Чернетка для демонстрації резервування кількох товарів', [['MED-001', 25], ['MED-002', 20]]);
+  await plan('OUT-DEMO-402', 'FEFO: 75 упаковок із двох партій; почніть відбір із найближчим терміном', [['MED-001', 75]]);
+  const partlyPicked = await plan('OUT-DEMO-403', 'Частково відібрано молоко: 15 із 50; продовжіть відбір і відвантажте', [['MLK-001', 50]]);
+  let milkToPick = new Decimal(15);
+  for (const milkAllocation of partlyPicked.lines[0].allocations) {
+    if (milkToPick.isZero()) break;
+    const quantity = Decimal.min(milkToPick, milkAllocation.allocatedQty);
+    await OutboundService.pickLine({ orderId: partlyPicked.id, lineId: milkAllocation.lineId,
+      batchId: milkAllocation.batchId, locationId: milkAllocation.locationId, pickedQty: quantity.toNumber(), userId: operator2.id });
+    milkToPick = milkToPick.minus(quantity);
   }
+  const ready = await plan('OUT-DEMO-404', 'Увесь чай відібрано: можна підтвердити відвантаження', [['GRC-002', 15]]);
+  await pickAll(ready);
 
-  console.log(`✅ Створено ${batchesData.length} товарних партій та фізичних залишків у комірках`);
-
-  // 8. Документи надходження (Inbound Orders)
-  // Накладна 1: Виконана
-  const inbound1 = await prisma.inboundOrder.create({
-    data: {
-      documentNumber: 'INB-2026-1001',
-      status: OrderStatus.COMPLETED,
-      note: 'Поставка фармпрепаратів від АТ "Фармак"',
-      createdAt: new Date('2026-10-10T08:30:00Z'),
-      completedAt: new Date('2026-10-10T11:45:00Z'),
-      lines: {
-        create: [
-          {
-            productId: products['MED-001'].id,
-            batchId: batches['LOT-PARA-2503'].id,
-            expectedQty: new Decimal(400),
-            receivedQty: new Decimal(400),
-          },
-          {
-            productId: products['MED-004'].id,
-            batchId: batches['LOT-EVC-554'].id,
-            expectedQty: new Decimal(85),
-            receivedQty: new Decimal(85),
-          },
-        ],
-      },
-    },
-  });
-
-  // Накладна 2: В процесі приймання (In Progress)
-  const inbound2 = await prisma.inboundOrder.create({
-    data: {
-      documentNumber: 'INB-2026-1014',
-      status: OrderStatus.IN_PROGRESS,
-      note: 'Свіжа партія молочної продукції від ТОВ "Галичина"',
-      createdAt: new Date('2026-10-21T06:15:00Z'),
-      lines: {
-        create: [
-          {
-            productId: products['MLK-001'].id,
-            batchId: batches['LOT-MLK-FRESH'].id,
-            expectedQty: new Decimal(500),
-            receivedQty: new Decimal(400), // Ще 100 очікується
-          },
-          {
-            productId: products['MLK-003'].id,
-            batchId: batches['LOT-BTR-708'].id,
-            expectedQty: new Decimal(180),
-            receivedQty: new Decimal(180),
-          },
-        ],
-      },
-    },
-  });
-
-  // Накладна 3: Очікує приймання (Чернетка)
-  await prisma.inboundOrder.create({
-    data: {
-      documentNumber: 'INB-2026-1020',
-      status: OrderStatus.DRAFT,
-      note: 'Очікується машина з бакалією від ПрАТ "Чумак" (ТТН №7721)',
-      createdAt: new Date('2026-10-21T10:00:00Z'),
-      lines: {
-        create: [
-          {
-            productId: products['GRC-001'].id,
-            expectedQty: new Decimal(100),
-            receivedQty: new Decimal(0),
-          },
-          {
-            productId: products['GRC-003'].id,
-            expectedQty: new Decimal(200),
-            receivedQty: new Decimal(0),
-          },
-        ],
-      },
-    },
-  });
-
-  console.log('✅ Створено документи надходження (Completed, In Progress, Draft)');
-
-  // 9. Документи відвантаження (Outbound Orders)
-  // Замовлення 1: Відвантажено клієнту (Completed)
-  await prisma.outboundOrder.create({
-    data: {
-      documentNumber: 'OUT-2026-0812',
-      status: OrderStatus.COMPLETED,
-      note: 'Аптечна мережа "Подорожник", Київ-Центр',
-      createdAt: new Date('2026-10-18T09:00:00Z'),
-      completedAt: new Date('2026-10-18T14:30:00Z'),
-      lines: {
-        create: [
-          {
-            productId: products['MED-001'].id,
-            batchId: batches['LOT-PARA-2401'].id,
-            requestedQty: new Decimal(50),
-            pickedQty: new Decimal(50),
-          },
-          {
-            productId: products['MED-002'].id,
-            batchId: batches['LOT-IBU-9902'].id,
-            requestedQty: new Decimal(30),
-            pickedQty: new Decimal(30),
-          },
-        ],
-      },
-    },
-  });
-
-  // Замовлення 2: В процесі відбору (In Progress - зарезервовано за FEFO)
-  await prisma.outboundOrder.create({
-    data: {
-      documentNumber: 'OUT-2026-0850',
-      status: OrderStatus.IN_PROGRESS,
-      note: 'Супермаркет "Сільпо" №14 (терміновий рейс)',
-      createdAt: new Date('2026-10-21T07:45:00Z'),
-      lines: {
-        create: [
-          {
-            productId: products['MLK-001'].id,
-            batchId: batches['LOT-MLK-EXP-SOON'].id, // FEFO виділило партію, де 4 дні!
-            requestedQty: new Decimal(30),
-            pickedQty: new Decimal(0),
-          },
-          {
-            productId: products['MED-001'].id,
-            batchId: batches['LOT-PARA-2401'].id,
-            requestedQty: new Decimal(20),
-            pickedQty: new Decimal(0),
-          },
-        ],
-      },
-    },
-  });
-
-  // Замовлення 3: Чернетка для тестування кнопки FEFO
-  await prisma.outboundOrder.create({
-    data: {
-      documentNumber: 'OUT-2026-0899',
-      status: OrderStatus.DRAFT,
-      note: 'Клініка "Добробут" — планове замовлення медикаментів',
-      createdAt: new Date('2026-10-21T11:20:00Z'),
-      lines: {
-        create: [
-          {
-            productId: products['MED-001'].id,
-            requestedQty: new Decimal(40),
-            pickedQty: new Decimal(0),
-          },
-          {
-            productId: products['MED-002'].id,
-            requestedQty: new Decimal(25),
-            pickedQty: new Decimal(0),
-          },
-        ],
-      },
-    },
-  });
-
-  console.log('✅ Створено замовлення на відвантаження');
-
-  // 10. Детальний журнал рухів (Audit Trail - 8 записів)
-  const movementHistory = [
-    {
-      type: MovementType.INBOUND_RECEIVE,
-      batchId: batches['LOT-PARA-2401'].id,
-      targetLocId: locations['RCV-01'].id,
-      quantity: new Decimal(170),
-      userId: operator1.id,
-      referenceDoc: 'INB-2026-0980',
-      note: 'Первинне приймання товару від постачальника в зону RCV',
-      createdAt: new Date('2026-10-05T09:15:00Z'),
-    },
-    {
-      type: MovementType.PUTAWAY,
-      batchId: batches['LOT-PARA-2401'].id,
-      sourceLocId: locations['RCV-01'].id,
-      targetLocId: locations['PCK-01'].id,
-      quantity: new Decimal(170),
-      userId: operator1.id,
-      referenceDoc: 'PUTAWAY-01',
-      note: 'Розміщення партії у зону швидкого відбору PCK-01',
-      createdAt: new Date('2026-10-05T10:30:00Z'),
-    },
-    {
-      type: MovementType.PICKING_CONFIRM,
-      batchId: batches['LOT-PARA-2401'].id,
-      sourceLocId: locations['PCK-01'].id,
-      quantity: new Decimal(50),
-      userId: operator2.id,
-      referenceDoc: 'OUT-2026-0812',
-      note: 'Відбір 50 уп за алгоритмом FEFO для замовлення OUT-2026-0812',
-      createdAt: new Date('2026-10-18T11:20:00Z'),
-    },
-    {
-      type: MovementType.OUTBOUND_DISPATCH,
-      batchId: batches['LOT-PARA-2401'].id,
-      sourceLocId: locations['PCK-01'].id,
-      targetLocId: locations['SHP-01'].id,
-      quantity: new Decimal(50),
-      userId: manager1.id,
-      referenceDoc: 'OUT-2026-0812',
-      note: 'Відвантаження водію через ворота SHP-01',
-      createdAt: new Date('2026-10-18T14:30:00Z'),
-    },
-    {
-      type: MovementType.INTERNAL_TRANSFER,
-      batchId: batches['LOT-PARA-2503'].id,
-      sourceLocId: locations['RCV-01'].id,
-      targetLocId: locations['A-01-01'].id,
-      quantity: new Decimal(400),
-      userId: operator1.id,
-      referenceDoc: 'INB-2026-1001',
-      note: 'Переміщення на верхній ярус довготривалого зберігання',
-      createdAt: new Date('2026-10-10T12:00:00Z'),
-    },
-    {
-      type: MovementType.INTERNAL_TRANSFER,
-      batchId: batches['LOT-AMOX-Q77'].id,
-      sourceLocId: locations['RCV-02'].id,
-      targetLocId: locations['QRN-01'].id,
-      quantity: new Decimal(150),
-      userId: auditor.id,
-      referenceDoc: 'QUAL-ACT-44',
-      note: 'Ізоляція в зону карантину QRN-01 до отримання сертифіката аналізу',
-      createdAt: new Date('2026-10-15T15:10:00Z'),
-    },
-    {
-      type: MovementType.INBOUND_RECEIVE,
-      batchId: batches['LOT-MLK-EXP-SOON'].id,
-      targetLocId: locations['PCK-04'].id,
-      quantity: new Decimal(95),
-      userId: operator2.id,
-      referenceDoc: 'INB-2026-1010',
-      note: 'Оприбуткування молока з коротким строком одразу в зону відбору',
-      createdAt: new Date('2026-10-19T07:00:00Z'),
-    },
-    {
-      type: MovementType.INVENTORY_ADJUSTMENT,
-      batchId: batches['LOT-COF-2026-A'].id,
-      sourceLocId: null,
-      targetLocId: locations['B-02-01'].id,
-      quantity: new Decimal(5),
-      userId: manager1.id,
-      referenceDoc: 'INV-2026-Q3',
-      note: 'Планова інвентаризація ряду B: виявлено надлишок +5 кг кави',
-      createdAt: new Date('2026-10-20T16:40:00Z'),
-    },
-  ];
-
-  for (const m of movementHistory) {
-    await prisma.stockMovement.create({ data: m });
-  }
-
-  console.log('✅ Створено історію аудит-журналу рухів');
-  console.log('🎉 Повне наповнення Mock-даними успішно завершено!');
+  const counts = await verifyDemoData(prisma);
+  console.log('Демонстраційні дані створено. Залишки, резерви й журнал звірено:', counts);
 }
 
-main()
-  .catch((e) => {
-    console.error('❌ Помилка сідування:', e);
-    process.exit(1);
-  })
-  .finally(async () => {
-    await prisma.$disconnect();
-  });
+main().catch((error) => {
+  console.error('Помилка наповнення демонстраційної бази:', error);
+  process.exitCode = 1;
+}).finally(() => prisma.$disconnect());

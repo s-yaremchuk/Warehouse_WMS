@@ -1,4 +1,5 @@
 import { prisma } from '../config/index.js';
+import { AppError } from '../utils/app-error.js';
 
 export class ProductService {
   static async getAll(search?: string, categoryId?: string) {
@@ -56,7 +57,7 @@ export class ProductService {
       },
     });
 
-    if (!product) throw new Error('Товар не знайдено');
+    if (!product) throw new AppError('Товар не знайдено', 404);
     return product;
   }
 
@@ -86,7 +87,7 @@ export class ProductService {
     id: string,
     data: {
       name?: string;
-      barcode?: string;
+      barcode?: string | null;
       description?: string;
       unit?: string;
       minStock?: number;

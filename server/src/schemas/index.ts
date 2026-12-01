@@ -1,23 +1,29 @@
 import { z } from 'zod';
 
+const quantity = z.number().finite().positive('Кількість має бути більшою за 0').multipleOf(0.001, 'Допускається не більше трьох десяткових знаків');
+
 export const LoginSchema = z.object({
   email: z.string().email('Некоректний email'),
   password: z.string().min(4, 'Пароль повинен бути не менше 4 символів'),
 });
 
 export const ProductCreateSchema = z.object({
-  sku: z.string().min(2, 'SKU повинен містити мінімум 2 символи'),
-  name: z.string().min(2, 'Назва товару обов’язкова'),
-  barcode: z.string().optional(),
+  sku: z.string().trim().min(2, 'SKU повинен містити мінімум 2 символи'),
+  name: z.string().trim().min(2, 'Назва товару обов’язкова'),
+  barcode: z.string().trim().min(1).optional(),
   description: z.string().optional(),
   unit: z.string().default('pcs'),
   minStock: z.number().int().nonnegative().default(0),
   categoryId: z.string().uuid().optional(),
 });
 
+export const ProductUpdateSchema = ProductCreateSchema.omit({ sku: true, barcode: true }).partial().extend({
+  barcode: z.string().trim().min(1).nullable().optional(),
+});
+
 export const BatchCreateSchema = z.object({
   productId: z.string().uuid('Некоректний ID товару'),
-  batchNumber: z.string().min(1, 'Номер партії обов’язковий'),
+  batchNumber: z.string().trim().min(1, 'Номер партії обов’язковий'),
   expiryDate: z.string().refine((val) => !isNaN(Date.parse(val)), {
     message: 'Некоректна дата закінчення терміну придатності (ISO 8601)',
   }),
@@ -47,36 +53,36 @@ export const StockTransferSchema = z.object({
   batchId: z.string().uuid('Некоректний ID партії'),
   sourceLocationId: z.string().uuid('Некоректний ID вихідної комірки'),
   targetLocationId: z.string().uuid('Некоректний ID цільової комірки'),
-  quantity: z.number().positive('Кількість повинна бути більшою за 0'),
+  quantity,
   note: z.string().optional(),
 });
 
 export const InboundOrderCreateSchema = z.object({
-  documentNumber: z.string().min(1, 'Номер документа обов’язковий'),
+  documentNumber: z.string().trim().min(1, 'Номер документа обов’язковий'),
   note: z.string().optional(),
   lines: z.array(z.object({
     productId: z.string().uuid(),
-    expectedQty: z.number().positive(),
+    expectedQty: quantity,
   })).min(1, 'Документ повинен містити хоча б одну позицію'),
 });
 
 export const InboundReceiveLineSchema = z.object({
   lineId: z.string().uuid(),
-  batchNumber: z.string().min(1, 'Номер партії обов’язковий'),
+  batchNumber: z.string().trim().min(1, 'Номер партії обов’язковий'),
   expiryDate: z.string().refine((val) => !isNaN(Date.parse(val)), {
     message: 'Некоректна дата терміну придатності',
   }),
   manufactureDate: z.string().optional(),
-  receivedQty: z.number().positive('Кількість має бути більше 0'),
+  receivedQty: quantity,
   receivingLocationId: z.string().uuid().optional(), // Дефолт: зона RECEIVING
 });
 
 export const OutboundOrderCreateSchema = z.object({
-  documentNumber: z.string().min(1, 'Номер документа обов’язковий'),
+  documentNumber: z.string().trim().min(1, 'Номер документа обов’язковий'),
   note: z.string().optional(),
   lines: z.array(z.object({
     productId: z.string().uuid(),
-    requestedQty: z.number().positive(),
+    requestedQty: quantity,
   })).min(1, 'Документ повинен містити хоча б одну позицію'),
 });
 
@@ -84,5 +90,45 @@ export const OutboundPickLineSchema = z.object({
   lineId: z.string().uuid(),
   batchId: z.string().uuid(),
   locationId: z.string().uuid(),
-  pickedQty: z.number().positive(),
+  pickedQty: quantity,
 });
+
+export const OutboundCancelSchema = z.object({
+  reason: z.string().trim().min(3, 'Вкажіть причину скасування').max(500),
+});
+
+export const OutboundReturnSchema = z.object({
+  requestId: z.string().uuid('Некоректний ID запиту повернення'),
+  allocationId: z.string().uuid('Некоректний ID позиції відбору'),
+  targetLocationId: z.string().uuid('Оберіть комірку для повернення'),
+  quantity,
+  reason: z.string().trim().min(3, 'Вкажіть причину повернення').max(500),
+});
+
+export const ReturnQualityInspectionSchema = z.object({
+  requestId: z.string().uuid(),
+  decision: z.enum(['APPROVE', 'REJECT']),
+  quantity,
+  targetLocationId: z.string().uuid().optional(),
+  checks: z.object({
+    identityMatched: z.boolean(),
+    packagingIntact: z.boolean(),
+    conditionAcceptable: z.boolean(),
+  }),
+  note: z.string().trim().min(3, 'Вкажіть висновок перевірки').max(1000),
+});
+
+export const ReturnWriteOffSchema = z.object({
+  requestId: z.string().uuid(),
+  quantity,
+  reason: z.string().trim().min(3, 'Вкажіть причину списання').max(1000),
+});
+
+export const StockAdjustSchema = z.object({
+  batchId: z.string().uuid(),
+  locationId: z.string().uuid(),
+  newQuantity: z.number().finite().nonnegative().multipleOf(0.001),
+  reason: z.string().trim().min(3, 'Вкажіть причину коригування (щонайменше 3 символи)'),
+});
+
+export const StockAllocateSchema = z.object({ orderId: z.string().uuid() });

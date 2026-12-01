@@ -1,119 +1,77 @@
-import React from 'react';
-import { Outlet, NavLink, useNavigate } from 'react-router-dom';
-import {
-  LayoutDashboard,
-  Boxes,
-  ArrowDownToLine,
-  ArrowUpFromLine,
-  ScanBarcode,
-  MapPin,
-  History,
-  LogOut,
-  Warehouse,
-  User as UserIcon,
-  ShieldCheck,
-} from 'lucide-react';
+import { useState } from 'react';
+import { Outlet, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { LayoutDashboard, Boxes, Package, ArrowDownToLine, ArrowUpFromLine, ClipboardCheck, ScanBarcode, MapPin, History, LogOut, Warehouse, Menu, X, ArrowUpRight } from 'lucide-react';
 import { useAuthStore } from '../store/authStore.js';
+import { useQueryClient } from '@tanstack/react-query';
+import { roleLabels } from '../lib/warehouse.js';
 
-export const AppLayout: React.FC = () => {
+const navGroups = [
+  { label: 'Робочий простір', items: [
+    { to: '/', label: 'Огляд складу', icon: LayoutDashboard },
+    { to: '/products', label: 'Каталог товарів', icon: Package },
+    { to: '/inventory', label: 'Залишки та партії', icon: Boxes },
+    { to: '/locations', label: 'Комірки', icon: MapPin },
+  ] },
+  { label: 'Операції', items: [
+    { to: '/inbound', label: 'Приймання', icon: ArrowDownToLine },
+    { to: '/picking', label: 'Відбір і відвантаження', icon: ArrowUpFromLine },
+    { to: '/quality', label: 'Контроль якості', icon: ClipboardCheck },
+    { to: '/scanner', label: 'Сканер', icon: ScanBarcode },
+    { to: '/movements', label: 'Журнал операцій', icon: History },
+  ] },
+];
+
+export function AppLayout() {
   const { user, logout } = useAuthStore();
   const navigate = useNavigate();
-
-  const handleLogout = () => {
-    logout();
-    navigate('/login');
-  };
-
-  const navItems = [
-    { to: '/', label: 'Дашборд', icon: LayoutDashboard },
-    { to: '/inventory', label: 'Залишки та Партії', icon: Boxes },
-    { to: '/inbound', label: 'Приймання (Inbound)', icon: ArrowDownToLine },
-    { to: '/picking', label: 'Відбір за FEFO', icon: ArrowUpFromLine },
-    { to: '/scanner', label: 'Швидкий сканер', icon: ScanBarcode },
-    { to: '/locations', label: 'Комірки складу', icon: MapPin },
-    { to: '/movements', label: 'Журнал рухів', icon: History },
-  ];
-
+  const queryClient = useQueryClient();
+  const location = useLocation();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const current = navGroups.flatMap((group) => group.items).find((item) => item.to === location.pathname);
   return (
-    <div className="flex h-screen bg-slate-100 overflow-hidden font-sans">
-      {/* Sidebar */}
-      <aside className="w-64 bg-slate-900 text-slate-300 flex flex-col border-r border-slate-800">
-        <div className="p-5 flex items-center gap-3 border-b border-slate-800">
-          <div className="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-lg shadow-blue-500/30">
-            <Warehouse className="w-6 h-6" />
-          </div>
-          <div>
-            <h1 className="text-white font-bold text-lg tracking-tight">WMS Pro</h1>
-            <p className="text-xs text-slate-400 font-medium">Партійний облік FEFO</p>
-          </div>
+    <div className="flex h-dvh overflow-hidden bg-[#fafafa] text-neutral-900">
+      <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[70] focus:bg-white focus:p-3">Перейти до вмісту</a>
+      {menuOpen && <button aria-label="Закрити меню" onClick={() => setMenuOpen(false)} className="fixed inset-0 z-30 bg-black/30 lg:hidden" />}
+      <aside className={`fixed inset-y-0 left-0 z-40 w-60 flex-col border-r border-neutral-200 bg-white lg:static lg:flex ${menuOpen ? 'flex' : 'hidden'}`}>
+        <div className="flex h-20 items-center gap-3 border-b border-neutral-200 px-5">
+          <div className="flex h-9 w-9 items-center justify-center rounded-md bg-neutral-900 text-white"><Warehouse size={20} strokeWidth={1.5} /></div>
+          <div><p className="text-base font-semibold tracking-tight">WMS / Склад</p><p className="mt-0.5 text-[11px] text-neutral-500">Управління запасами</p></div>
+          <button onClick={() => setMenuOpen(false)} aria-label="Закрити меню" className="ml-auto lg:hidden"><X size={18} /></button>
         </div>
-
-        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            return (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                className={({ isActive }) =>
-                  `flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-all ${
-                    isActive
-                      ? 'bg-blue-600 text-white shadow-md shadow-blue-600/20'
-                      : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/60'
-                  }`
-                }
-              >
-                <Icon className="w-5 h-5 flex-shrink-0" />
-                <span>{item.label}</span>
-              </NavLink>
-            );
-          })}
-        </nav>
-
-        {/* User Card */}
-        <div className="p-4 border-t border-slate-800 bg-slate-950/40">
-          <div className="flex items-center justify-between mb-3">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-full bg-slate-800 flex items-center justify-center text-blue-400 border border-slate-700">
-                <UserIcon className="w-4 h-4" />
-              </div>
-              <div className="truncate">
-                <p className="text-xs font-semibold text-white truncate">{user?.fullName || 'Користувач'}</p>
-                <div className="flex items-center gap-1 text-[11px] text-emerald-400">
-                  <ShieldCheck className="w-3 h-3" />
-                  <span>{user?.role}</span>
-                </div>
-              </div>
+        <nav aria-label="Основна навігація" className="flex-1 space-y-7 overflow-y-auto px-3 py-6">
+          {navGroups.map((group) => (
+            <div key={group.label}>
+              <p className="mb-2 px-3 text-[10px] font-medium uppercase tracking-[0.12em] text-neutral-500">{group.label}</p>
+              <div className="space-y-1">{group.items.map(({ to, label, icon: Icon }) => (
+                <NavLink key={to} to={to} end={to === '/'} onClick={() => setMenuOpen(false)}
+                  className={({ isActive }) => `flex items-center gap-3 rounded-md px-3 py-2.5 text-[13px] transition-colors ${isActive ? 'bg-neutral-900 font-medium text-white' : 'text-neutral-600 hover:bg-neutral-100 hover:text-neutral-900'}`}>
+                  <Icon size={17} strokeWidth={1.6} aria-hidden="true" /><span>{label}</span>
+                </NavLink>
+              ))}</div>
             </div>
+          ))}
+        </nav>
+        <div className="border-t border-neutral-200 p-4">
+          <div className="mb-3 flex items-center gap-2.5">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-neutral-200 text-xs font-medium" aria-hidden="true">{user?.fullName?.split(' ').slice(0, 2).map((name) => name[0]).join('')}</div>
+            <div className="min-w-0"><p className="truncate text-xs font-medium">{user?.fullName}</p><p className="mt-0.5 text-[11px] text-neutral-500">{user ? roleLabels[user.role] : ''}</p></div>
           </div>
-          <button
-            onClick={handleLogout}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 rounded-lg transition-colors border border-rose-900/30"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>Вийти з системи</span>
-          </button>
+          <button onClick={() => { void queryClient.cancelQueries(); queryClient.clear(); logout(); navigate('/login'); }} className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-xs text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"><LogOut size={14} />Вийти з облікового запису</button>
         </div>
       </aside>
-
-      {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        <header className="h-16 bg-white border-b border-slate-200 px-6 flex items-center justify-between flex-shrink-0">
-          <div className="flex items-center gap-3">
-            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800">
-              ● Склад Online
-            </span>
-            <span className="text-xs text-slate-500">PostgreSQL 16 · Prisma ORM</span>
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-neutral-200 bg-white px-4 sm:px-7">
+          <div className="flex min-w-0 items-center gap-3">
+            <button aria-label="Відкрити меню" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)} className="p-1 lg:hidden"><Menu size={20} /></button>
+            <span className="hidden text-xs text-neutral-400 sm:inline">Склад</span><span className="hidden text-neutral-300 sm:inline">/</span><span className="truncate text-xs font-medium">{current?.label}</span>
           </div>
-          <div className="text-xs text-slate-500 font-medium">
-            WMS Enterprise Batch Tracking v1.0
+          <div className="flex items-center gap-5 text-xs text-neutral-500">
+            <time className="hidden sm:inline" dateTime={new Date().toISOString()}>{new Date().toLocaleDateString('uk-UA', { day: 'numeric', month: 'long', year: 'numeric' })}</time>
+            <NavLink to="/scanner" className="flex items-center gap-1.5 text-neutral-700 hover:text-black"><ScanBarcode size={15} /><span className="hidden sm:inline">Відкрити сканер</span><ArrowUpRight size={13} /></NavLink>
           </div>
         </header>
-
-        <main className="flex-1 overflow-y-auto p-6">
-          <Outlet />
-        </main>
+        <main id="main-content" tabIndex={-1} className="flex-1 overflow-y-auto p-4 outline-none sm:p-7 lg:p-8"><div className="mx-auto w-full max-w-[1600px]"><Outlet /></div></main>
       </div>
     </div>
   );
-};
+}

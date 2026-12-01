@@ -1,559 +1,289 @@
-# WMS Warehouse
+# WMS / Склад
 
-Веб-система (SPA) для управління складськими запасами та обліку товарних партій.
-Партійний облік (Batch/Lot Tracking), адресне зберігання, стратегії FEFO/FIFO,
-простежуваність кожної операції від приймання до відвантаження.
+Курсовий вебпроєкт системи управління одним складом: каталог товарів, адресні комірки, партійний облік, приймання, переміщення, резервування за FEFO, підтвердження відбору та відвантаження.
 
----
+Інтерфейс українською мовою, у монохромній палітрі: білий і світло-сірий фон, темні основні кнопки, тонкі межі, без градієнтів та декоративних тіней. Статуси розрізняються текстом та піктограмами. На вузьких екранах навігація відкривається окремим меню.
 
-## Стек технологій
+## Можливості
 
+| Розділ | Реалізовано |
+| --- | --- |
+| Огляд складу | Унікальні SKU із залишком, зайняті комірки, незавершені документи, терміни придатності, останні операції |
+| Каталог | Пошук, створення й редагування товарів, SKU, штрихкод, одиниця обліку, мінімальний запас |
+| Залишки та партії | Пошук, фільтри статусу, карантин, переміщення, ручне коригування після перерахунку з обов’язковою причиною |
+| Комірки | Зони, вміст, створення адреси, блокування та розблокування |
+| Приймання | Накладні з кількома позиціями, часткове приймання, збереження партії, термін придатності, вибір відкритої комірки приймання |
+| Відбір і відвантаження | Багаторядкові замовлення, атомарне резервування FEFO, збережений план відбору, відвантаження, скасування зі звільненням резервів, часткові та повні повернення |
+| Контроль якості | Черга повернень із карантину, частковий допуск або відхилення, ознаки огляду, випуск у зберігання/відбір, списання відхиленого залишку з причиною та історією |
+| Сканер | Послідовне сканування комірки, штрихкоду товару / SKU / номера партії та цільової адреси; дробові кількості й підтвердження переміщення |
+| Журнал операцій | Товар, партія, джерело/призначення, кількість, виконавець, час і документ; фільтр усіх тринадцяти типів подій, зокрема звільнення резерву, повернень, допуску й відхилення |
+
+Ролі: адміністратор і менеджер керують довідниками, резервуванням, коригуванням та відвантаженням; комірник приймає, переміщує та відбирає; аудитор має доступ до перегляду. Обмеження перевіряються сервером.
+Створювати комірки може лише адміністратор; блокувати й розблоковувати їх — також менеджер.
+Скасовувати замовлення можуть адміністратор і менеджер; підтверджувати повернення — також комірник.
+Рішення контролю якості й списання підтверджує адміністратор або менеджер; комірник і аудитор переглядають чергу та історію.
+
+## Стек та структура
+
+- Клієнт: React 18, TypeScript, Vite 6, Tailwind CSS, Lucide, TanStack Query, Zustand, React Router.
+- Сервер: Node.js, Express 4, TypeScript, Prisma 6, PostgreSQL, Zod, JWT, bcrypt.
+- Кількості: PostgreSQL `Decimal(12, 3)` і Prisma Decimal; API приймає до трьох десяткових знаків.
+- Інфраструктура за замовчуванням: PostgreSQL 16 і PgAdmin через Docker Compose.
+
+```text
+client/src/
+  pages/          Екрани застосунку
+  components/     Діалогове вікно, стан помилки запиту
+  layouts/        Навігація і спільна оболонка
+  lib/warehouse.ts Українські назви та форматування
+  api/, store/, types/
+server/
+  src/routes/ → middlewares/ → controllers/ → services/
+  src/utils/      AppError, серіалізовані транзакції з повторенням при конфлікті
+  prisma/         Схема, міграції, демонстраційні дані
+  tests/          Інтеграційні тести складських операцій
 ```
-Frontend:  React 18 · TypeScript · Vite · Tailwind CSS · Shadcn UI
-           TanStack Query · TanStack Table · Zustand · React Router
-Backend:   Node.js · Express.js · TypeScript · Zod
-ORM / DB:  Prisma · PostgreSQL 16
-Auth:      JWT (access + refresh) · bcrypt · RBAC (4 ролі)
-DevOps:    Docker Compose (Postgres + PgAdmin)
-```
 
----
-
-## Архітектура
-
-```
-┌──────────────────────────────────────────────────────┐
-│                    React SPA (Vite)                   │
-│  Dashboard · Inbound · Inventory · Picking · Scanner  │
-└──────────────────────┬───────────────────────────────┘
-                       │ REST / JSON
-┌──────────────────────▼───────────────────────────────┐
-│              Express API  (Node.js / TS)              │
-│   Routes → Middleware (JWT/RBAC/Zod) → Services       │
-└──────────────────────┬───────────────────────────────┘
-                       │ Prisma Client
-┌──────────────────────▼───────────────────────────────┐
-│                   PostgreSQL 16                       │
-│  ACID transactions · Row-level locking · Indexes      │
-└──────────────────────────────────────────────────────┘
-```
-
----
-
-## Модель бази даних
-
-### ER-діаграма (ключові зв'язки)
+Основні зв’язки даних:
 
 ```mermaid
 erDiagram
-    User ||--o{ StockMovement : "performs"
-    Supplier ||--o{ Batch : "supplies"
-    Category ||--o{ Product : "classifies"
-    Product  ||--o{ Batch : "has batches"
-    Batch    ||--o{ StockItem : "stored as"
-    Location ||--o{ StockItem : "contains"
-    Batch    ||--o{ StockMovement : "tracked in"
-    Location ||--o{ StockMovement : "source"
-    Location ||--o{ StockMovement : "target"
-    InboundOrder  ||--o{ InboundLine : "has lines"
-    Product  ||--o{ InboundLine : "received as"
-    Batch    ||--o{ InboundLine : "creates"
-    OutboundOrder ||--o{ OutboundLine : "has lines"
-    Product  ||--o{ OutboundLine : "shipped as"
-    Batch    ||--o{ OutboundLine : "picked from"
+    Product ||--o{ Batch : has
+    Batch ||--o{ StockItem : stored
+    Location ||--o{ StockItem : contains
+    OutboundOrder ||--|{ OutboundLine : contains
+    Product ||--o{ OutboundLine : requested
+    OutboundLine ||--o{ OutboundAllocation : reserves
+    Batch ||--o{ OutboundAllocation : allocated
+    Location ||--o{ OutboundAllocation : picked_from
+    OutboundAllocation ||--o{ OutboundReturn : returned
+    Location ||--o{ OutboundReturn : received_at
+    User ||--o{ OutboundReturn : confirms
+    OutboundReturn ||--o{ ReturnQualityInspection : inspected
+    User ||--o{ ReturnQualityInspection : decides
+    Location ||--o{ ReturnQualityInspection : released_to
+    OutboundReturn ||--o{ ReturnWriteOff : written_off
+    User ||--o{ ReturnWriteOff : records
+    Batch ||--o{ StockMovement : traced
+    User ||--o{ StockMovement : performs
 ```
 
-### Prisma Schema
+## Уточнення робочих сценаріїв
 
-```prisma
-datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
-}
+- Клієнт зберігає refresh-токен і після 401 оновлює access-токен одним запитом для всіх одночасних звернень. Повторний 401 завершує сесію; тимчасова мережева помилка її не стирає. Вихід очищає токени та кеш запитів, а запити попереднього користувача не повторюються від імені нового.
+- Одна позиція надходження відповідає одній партії. Повторне приймання підставляє початкову партію та дату; зміну партії сервер відхиляє без зміни залишків. Для різних партій одного товару додайте кілька позицій. Кількості підтримують крок 0,001.
+- Приймання дозволене у вибрану відкриту комірку RECEIVING; фіксованої залежності від RCV-01 немає. Прострочені та неактивні партії й некоректні дати виробництва відхиляються.
+- Переміщення з RECEIVING до STORAGE/PICKING записується як PUTAWAY («Розміщення»); інші звичайні переміщення — INTERNAL_TRANSFER.
+- Сканер приймає код комірки, штрихкод товару, SKU та звичайний номер партії. Якщо товар має кілька партій у комірці, потрібно вказати конкретну партію; розбір GS1-128/DataMatrix ще не реалізовано.
 
-generator client {
-  provider = "prisma-client-js"
-}
+## Наскрізний сценарій
 
-// ─── Enums ────────────────────────────────────────────
+1. Менеджер створює товар і накладну приймання.
+2. Комірник приймає позицію, указує партію, кількість і термін придатності. Часткове приймання залишає документ у роботі.
+3. Комірник переміщує товар із зони приймання у відкриту комірку зберігання або відбору.
+4. Менеджер створює замовлення та натискає «Зарезервувати за FEFO».
+5. Система вибирає активні непрострочені партії з найближчим терміном, лише із зон зберігання й відбору. Вільний залишок — фізична кількість мінус резерв.
+6. Комірник підтверджує фактичний відбір із кожної запропонованої комірки. Можна відбирати частинами. План зберігається в БД і доступний після перезавантаження.
+7. Після повного відбору менеджер відвантажує замовлення. Повторного списання фізичного залишку немає.
+8. Усі ці дії можна перевірити в журналі.
 
-enum Role {
-  ADMIN
-  MANAGER
-  OPERATOR
-  AUDITOR
-}
+Резервування всіх рядків виконується в одній транзакції: нестача на будь-якій позиції скасовує весь план. Для одночасних складських операцій використовується рівень `Serializable` з максимум трьома спробами при конфлікті `P2034`. Відбір перевіряє належність резерву конкретному рядку й замовленню. Коригування та переміщення не можуть використати зарезервовану кількість.
 
-enum BatchStatus {
-  ACTIVE
-  QUARANTINE
-  EXPIRED
-  BLOCKED
-}
+Повторне резервування вже зарезервованого замовлення й повторне відвантаження завершеного документа не дублюють події. Повтор відбору перевіряється за залишком резерву; окремого ключа ідемпотентності для часткових сканувань поки немає.
 
-enum ZoneType {
-  RECEIVING
-  STORAGE
-  PICKING
-  SHIPPING
-  QUARANTINE
-}
+## Скасування замовлень і повернення
 
-enum MovementType {
-  INBOUND_RECEIVE
-  PUTAWAY
-  INTERNAL_TRANSFER
-  PICKING_RESERVATION
-  PICKING_CONFIRM
-  OUTBOUND_DISPATCH
-  INVENTORY_ADJUSTMENT
-  WRITE_OFF
-}
+На сторінці «Відбір і відвантаження» менеджер може скасувати чернетку або замовлення у роботі. Причина обов’язкова; документ зберігає дату й автора скасування. Усі невідібрані резерви цього замовлення звільняються однією транзакцією. Залишки інших замовлень і фізична кількість в комірках не змінюються. Повторне скасування не звільняє резерв удруге. Відвантажене замовлення скасувати не можна.
 
-enum OrderStatus {
-  DRAFT
-  IN_PROGRESS
-  COMPLETED
-  CANCELLED
-}
+Після часткового або повного відбору скасоване замовлення показує товар до повернення. Працівник фізично розміщує його в обраній комірці та натискає «Повернути товар», указуючи фактичну кількість і причину. Можна повертати частинами. Для активної непростроченої партії доступні зони зберігання, відбору й карантину; для простроченої або неактивної — лише карантин. Раніше відібрана кількість зберігається як історичний факт, а повернена обліковується окремо.
 
-// ─── Users ────────────────────────────────────────────
+Повернення від клієнта доступне для відвантаженого замовлення. Такі товари приймаються лише в незаблоковану карантинну комірку й не беруть участі у FEFO, доки залишаються в цій зоні. Статус решти партії не змінюється. Допуск і випуск із карантину виконуються в розділі «Контроль якості».
 
-model User {
-  id           String          @id @default(uuid())
-  email        String          @unique
-  passwordHash String
-  fullName     String
-  role         Role            @default(OPERATOR)
-  isActive     Boolean         @default(true)
-  createdAt    DateTime        @default(now())
-  updatedAt    DateTime        @updatedAt
-  movements    StockMovement[]
-}
+Кожен запит повернення має UUID `requestId`: повтор того самого запиту з тим самим вмістом не збільшує залишок удруге. Інший вміст із тим самим UUID відхиляється. Кількість обмежується різницею між відібраним і вже поверненим товаром конкретного плану відбору. `OutboundReturn`, лічильник `returnedQty`, залишок і рух створюються в одній серіалізованій транзакції. Це також захищає від надмірного повернення одночасними запитами.
 
-// ─── Product catalog ──────────────────────────────────
+Історія під кожною партією містить кількість, адресу, час, причину й виконавця. Нові типи журналу: `RESERVATION_RELEASE`, `PICKING_RETURN`, `CUSTOMER_RETURN`. Поле `releasedQty` зберігає кількість знятого резерву.
 
-model Category {
-  id       String    @id @default(uuid())
-  name     String    @unique
-  products Product[]
-}
+| API | Тіло запиту | Доступ |
+| --- | --- | --- |
+| `PATCH /api/outbound/:id/cancel` | `reason` (3–500 символів) | ADMIN, MANAGER |
+| `POST /api/outbound/:id/returns` | `requestId`, `allocationId`, `targetLocationId`, `quantity`, `reason` | ADMIN, MANAGER, OPERATOR |
 
-model Supplier {
-  id        String   @id @default(uuid())
-  name      String   @unique
-  contactInfo String?
-  batches   Batch[]
-  createdAt DateTime @default(now())
-}
+Для оновлення потрібні `npx prisma migrate deploy` і `npm run prisma:generate` у `server`. На Windows спочатку зупиніть API, щоб Prisma могла замінити DLL клієнта. Міграція `20261201120000_cancellation_and_returns` додає таблицю повернень, поля скасування, лічильники та типи подій без очищення даних. Старі архівні відбори без `OutboundAllocation` потребують звірки перед поверненням; система не вигадує для них відсутні партії чи резерви. Нові демонстраційні дані містять план і для вже відвантаженого прикладу.
 
-model Product {
-  id          String         @id @default(uuid())
-  sku         String         @unique
-  barcode     String?        @unique
-  name        String
-  description String?
-  unit        String         @default("pcs")
-  minStock    Int            @default(0)
-  categoryId  String?
-  category    Category?      @relation(fields: [categoryId], references: [id])
-  batches     Batch[]
-  inboundLines  InboundLine[]
-  outboundLines OutboundLine[]
-  createdAt   DateTime       @default(now())
-  updatedAt   DateTime       @updatedAt
-}
+## Контроль якості й випуск із карантину
 
-// ─── Batch / Lot tracking ─────────────────────────────
+1. Прийміть повернення в карантинну комірку. Воно автоматично з’явиться в розділі «Контроль якості». Прямі повернення непростроченого товару після скасування в зберігання/відбір не потрапляють до цієї черги.
+2. Менеджер або адміністратор відкриває «Перевірити», указує оглянуту кількість і висновок. Фіксуються три ознаки: відповідність товару й партії документу, цілісність пакування, відповідність стану вимогам зберігання.
+3. Для рішення «Допустити й перемістити» всі ознаки мають бути підтверджені. Потрібна відкрита цільова комірка STORAGE/PICKING, активна непрострочена партія та достатній фізичний залишок у карантині. Підтвердження виконується після огляду та фактичного переміщення товару. Допущена кількість одночасно списується з карантинної комірки й зараховується в цільову, після чого доступна FEFO.
+4. Для рішення «Відхилити» цільова комірка не вказується. Кількість залишається в карантині та утримується від відбору і звичайних переміщень. Фізичного списання немає; статус усієї партії не змінюється.
+5. Можна перевіряти повернення частинами й приймати різні рішення щодо різних одиниць. Неперевірено = `quantity - approvedQty - rejectedQty`. Понад цю кількість оформити рішення неможливо. Історія зберігає кількість, ознаки, висновок, дату, виконавця та адресу допуску.
 
-model Batch {
-  id              String         @id @default(uuid())
-  productId       String
-  product         Product        @relation(fields: [productId], references: [id])
-  batchNumber     String
-  manufactureDate DateTime?
-  expiryDate      DateTime
-  supplierId      String?
-  supplier        Supplier?      @relation(fields: [supplierId], references: [id])
-  certificateUrl  String?
-  status          BatchStatus    @default(ACTIVE)
-  createdAt       DateTime       @default(now())
-  stockItems      StockItem[]
-  movements       StockMovement[]
-  inboundLines    InboundLine[]
-  outboundLines   OutboundLine[]
+`qualityRequired` позначає повернення в карантин. Утримана кількість для пари «партія + комірка» дорівнює сумі `quantity - approvedQty - writtenOffQty` таких повернень: це неперевірений і ще не списаний відхилений товар. Звичайне переміщення може використати лише залишок понад резерви та це утримання. Коригування не може знизити фізичний залишок нижче суми резервів і утримань. Вільні одиниці тієї самої партії не блокуються.
 
-  @@unique([productId, batchNumber])
-  @@index([expiryDate])
-  @@index([status])
-}
+У таблиці залишків є колонка «Контроль якості», а кількість «До переміщення» й сканер враховують утримання. Фільтр «Карантин» показує і карантинні партії, і товари в карантинних комірках. Переміщення повернення через ці екрани не замінює рішення якості.
 
-// ─── Warehouse topology ───────────────────────────────
+Рішення, лічильники повернення, фізичне переміщення та подія журналу виконуються однією транзакцією `Serializable`. UUID `requestId` захищає від повторного допуску одним і тим самим запитом; інший вміст із цим UUID дає 409. Конкурентні допуск/відхилення не можуть перевірити одну кількість двічі. Типи подій: `RETURN_QUALITY_RELEASE` і `RETURN_QUALITY_REJECT`.
 
-model Location {
-  id             String          @id @default(uuid())
-  code           String          @unique
-  zone           ZoneType        @default(STORAGE)
-  aisle          String?
-  rack           String?
-  shelf          String?
-  bin            String?
-  barcode        String          @unique
-  maxWeightKg    Decimal?
-  isBlocked      Boolean         @default(false)
-  stockItems     StockItem[]
-  movementsFrom  StockMovement[] @relation("SourceLocation")
-  movementsTo    StockMovement[] @relation("TargetLocation")
-}
+| API | Призначення | Доступ |
+| --- | --- | --- |
+| `GET /api/quality/returns` | Черга й історія карантинних повернень | Усі авторизовані ролі |
+| `POST /api/quality/returns/:id/inspect` | Рішення щодо конкретного повернення | ADMIN, MANAGER |
 
-// ─── Stock on hand ────────────────────────────────────
+Тіло рішення:
 
-model StockItem {
-  id               String   @id @default(uuid())
-  batchId          String
-  batch            Batch    @relation(fields: [batchId], references: [id])
-  locationId       String
-  location         Location @relation(fields: [locationId], references: [id])
-  quantity         Decimal  @default(0)
-  reservedQuantity Decimal  @default(0)
-  updatedAt        DateTime @updatedAt
-
-  @@unique([batchId, locationId])
-  @@index([locationId])
-}
-
-// ─── Inbound documents ────────────────────────────────
-
-model InboundOrder {
-  id           String      @id @default(uuid())
-  documentNumber String    @unique
-  status       OrderStatus @default(DRAFT)
-  note         String?
-  createdAt    DateTime    @default(now())
-  completedAt  DateTime?
-  lines        InboundLine[]
-}
-
-model InboundLine {
-  id             String       @id @default(uuid())
-  orderId        String
-  order          InboundOrder @relation(fields: [orderId], references: [id])
-  productId      String
-  product        Product      @relation(fields: [productId], references: [id])
-  batchId        String?
-  batch          Batch?       @relation(fields: [batchId], references: [id])
-  expectedQty    Decimal
-  receivedQty    Decimal      @default(0)
-}
-
-// ─── Outbound documents ───────────────────────────────
-
-model OutboundOrder {
-  id             String       @id @default(uuid())
-  documentNumber String       @unique
-  status         OrderStatus  @default(DRAFT)
-  note           String?
-  createdAt      DateTime     @default(now())
-  completedAt    DateTime?
-  lines          OutboundLine[]
-}
-
-model OutboundLine {
-  id          String        @id @default(uuid())
-  orderId     String
-  order       OutboundOrder @relation(fields: [orderId], references: [id])
-  productId   String
-  product     Product       @relation(fields: [productId], references: [id])
-  batchId     String?
-  batch       Batch?        @relation(fields: [batchId], references: [id])
-  requestedQty Decimal
-  pickedQty    Decimal      @default(0)
-}
-
-// ─── Audit log (immutable) ────────────────────────────
-
-model StockMovement {
-  id           String       @id @default(uuid())
-  type         MovementType
-  batchId      String
-  batch        Batch        @relation(fields: [batchId], references: [id])
-  sourceLocId  String?
-  sourceLoc    Location?    @relation("SourceLocation", fields: [sourceLocId], references: [id])
-  targetLocId  String?
-  targetLoc    Location?    @relation("TargetLocation", fields: [targetLocId], references: [id])
-  quantity     Decimal
-  userId       String
-  user         User         @relation(fields: [userId], references: [id])
-  referenceDoc String?
-  note         String?
-  createdAt    DateTime     @default(now())
-
-  @@index([batchId])
-  @@index([createdAt])
-  @@index([userId])
+```json
+{
+  "requestId": "<UUID нового запиту>",
+  "decision": "APPROVE",
+  "quantity": 2,
+  "targetLocationId": "<UUID комірки зберігання або відбору>",
+  "checks": {
+    "identityMatched": true,
+    "packagingIntact": true,
+    "conditionAcceptable": true
+  },
+  "note": "Пакування ціле, партія й стан перевірені"
 }
 ```
 
-> **Чому `Decimal` замість `Float`?**
-> Floating-point арифметика дає похибки (`0.1 + 0.2 ≠ 0.3`). Для обліку кількостей
-> та фінансових розрахунків Prisma `Decimal` маппиться на PostgreSQL `NUMERIC` —
-> точна арифметика без втрат.
+Для `REJECT` поле `targetLocationId` пропускається, ознаки відображають фактичний результат огляду. Кількості мають до трьох десяткових знаків, висновок — 3–1000 символів.
 
----
+Міграція `20261201130000_return_quality` додає лічильники та `ReturnQualityInspection`, а попередні повернення в карантинних комірках ставить у чергу без зміни фізичних залишків. Якщо раніше такий товар уже перемістили вручну й фактичного карантинного залишку недостатньо, система зупиняє перевірку до звірки. Для основної БД потрібно зупинити API, виконати міграції та `npm run prisma:generate`, потім запустити API знову. Демобаза вже оновлена.
 
-## Ключові бізнес-правила
+Відхилений товар утримується в карантині до підтвердженого списання. Повторний допуск вже відхиленої кількості й корекція фінального рішення ще не реалізовані.
 
-### Стратегії відбору
+## Списання відхилених повернень
 
-| Стратегія | Логіка | Коли використовувати |
-|-----------|--------|----------------------|
-| **FEFO** | `ORDER BY batch.expiryDate ASC` | Товари з терміном придатності (їжа, ліки, хімія) |
-| **FIFO** | `ORDER BY batch.createdAt ASC` | Товари без терміну (електроніка, комплектуючі) |
+У розділі «Контроль якості» є фільтри «До списання» та «Є списані». Кнопка «Списати» доступна менеджеру/адміністратору, якщо `rejectedQty - writtenOffQty > 0` і карантинна комірка відкрита. Списувати можна частинами.
 
-Доступний залишок для відбору: `quantity - reservedQuantity > 0`, тільки партії зі статусом `ACTIVE`.
+У формі вказуються фактично вилучена кількість і обов’язкова причина (3–1000 символів). Підтвердження зменшує фізичний залишок у карантині та відповідне утримання, збільшує `writtenOffQty`, створює `ReturnWriteOff` і подію `WRITE_OFF` у загальному журналі. Ці зміни виконуються однією транзакцією `Serializable`. Історичні `rejectedQty`, `approvedQty` та неперевірена кількість не змінюються.
 
-### Статуси партій
+Списання обмежене ще не списаною відхиленою кількістю конкретного повернення. Неперевірені, допущені й чужі повернення тієї самої партії не можна використати замість неї. Перед операцією перевіряються зона, блокування комірки та достатність фізичного залишку для всіх утримань. За розбіжності потрібна звірка. Прострочені й неактивні відхилені партії можна списувати; статус усієї партії при цьому не змінюється.
 
-```
-ACTIVE ──→ QUARANTINE ──→ ACTIVE (після перевірки)
-  │              │
-  │              └──→ BLOCKED (відкликання / брак)
-  │
-  └──→ EXPIRED (автоматично за cron або при перевірці expiryDate)
-```
+UUID `requestId` є ID операції та нового руху `WRITE_OFF`. Повтор того самого запиту повертає попередній результат без другого списання; інша кількість, причина, автор чи повернення з цим UUID дає 409. Конкурентні запити не можуть списати одні й ті самі одиниці понад залишок. Порожній запис `StockItem` видаляється, історія повернення й списань зберігається.
 
-### Приймання товару (Inbound flow)
+Історія під поверненням містить кількість, причину, дату та виконавця. У загальному журналі виберіть тип «Списання»: відображаються товар, партія, карантинна комірка, кількість, виконавець, документ і повна причина. Текст примітки переноситься й не обрізається.
 
-1. Менеджер створює `InboundOrder` (документ надходження) зі списком позицій.
-2. Комірник сканує SKU, вводить номер партії та термін придатності.
-3. Сервер у **одній транзакції**: створює `Batch` (якщо новий) → створює `StockItem` у зоні `RECEIVING` → пише `StockMovement`.
-4. Комірник виконує розміщення (Putaway): сканує штрихкод комірки → `INTERNAL_TRANSFER` із `RECEIVING` → цільова комірка.
+`POST /api/quality/returns/:id/write-off` — ADMIN/MANAGER:
 
-### Комплектація (Picking flow)
-
-1. Менеджер створює `OutboundOrder`.
-2. API алокує партії за FEFO: `SELECT ... WHERE status = 'ACTIVE' ORDER BY expiryDate ASC ... FOR UPDATE`.
-3. `reservedQuantity` збільшується атомарно (row-level lock захищає від race condition).
-4. Формується маршрутний лист для комірника — відсортований за зонами/рядами.
-5. Комірник підтверджує кожну позицію скануванням комірки + партії.
-
----
-
-## Структура проєкту
-
-```
-WMS_warehouse/
-├── docker-compose.yml
-├── .env.example
-├── README.md
-│
-├── server/
-│   ├── prisma/
-│   │   ├── schema.prisma
-│   │   ├── seed.ts
-│   │   └── migrations/
-│   ├── src/
-│   │   ├── index.ts                  # Entry point
-│   │   ├── config/                   # env parsing, constants
-│   │   ├── middlewares/
-│   │   │   ├── auth.middleware.ts     # JWT verification
-│   │   │   ├── rbac.middleware.ts     # Role-based access
-│   │   │   ├── validate.middleware.ts # Zod schema validation
-│   │   │   └── error.middleware.ts    # Global error handler
-│   │   ├── routes/
-│   │   │   ├── auth.routes.ts
-│   │   │   ├── products.routes.ts
-│   │   │   ├── batches.routes.ts
-│   │   │   ├── locations.routes.ts
-│   │   │   ├── stock.routes.ts
-│   │   │   ├── inbound.routes.ts
-│   │   │   ├── outbound.routes.ts
-│   │   │   └── movements.routes.ts
-│   │   ├── services/                 # Business logic (transactions)
-│   │   ├── schemas/                  # Zod request/response schemas
-│   │   └── utils/
-│   ├── package.json
-│   └── tsconfig.json
-│
-└── client/
-    ├── src/
-    │   ├── main.tsx
-    │   ├── App.tsx
-    │   ├── api/                      # Axios instance + React Query hooks
-    │   ├── components/               # Shadcn UI, tables, barcode scanner
-    │   ├── hooks/                    # useBarcodeScanner, useAuth, useDebounce
-    │   ├── layouts/                  # Shell with sidebar navigation
-    │   ├── pages/
-    │   │   ├── LoginPage.tsx
-    │   │   ├── DashboardPage.tsx
-    │   │   ├── InboundPage.tsx
-    │   │   ├── InventoryPage.tsx
-    │   │   ├── LocationsPage.tsx
-    │   │   ├── PickingPage.tsx
-    │   │   ├── ScannerPage.tsx
-    │   │   └── MovementsLogPage.tsx
-    │   ├── store/                    # Zustand (auth state, scan session)
-    │   └── types/
-    ├── package.json
-    ├── tailwind.config.js
-    └── vite.config.ts
+```json
+{
+  "requestId": "<UUID нового запиту>",
+  "quantity": 2,
+  "reason": "Пошкоджене пакування; відхилений товар вилучено зі складу"
+}
 ```
 
----
+Міграція `20261201140000_rejected_return_write_off` додає `writtenOffQty` і `ReturnWriteOff` без зміни наявних залишків чи рішень якості. На основній БД зупиніть API, виконайте `npx prisma migrate deploy` і `npm run prisma:generate` у `server`, потім запустіть API. Демобаза вже оновлена.
 
-## API Endpoints
+## Запуск
 
-### Auth
-| Method | Endpoint | Description | Access |
-|--------|----------|-------------|--------|
-| POST | `/api/auth/login` | Login → JWT tokens | Public |
-| POST | `/api/auth/refresh` | Refresh access token | Authenticated |
+Потрібні Node.js 22+ та Docker Compose або встановлений PostgreSQL.
 
-### Products
-| Method | Endpoint | Description | Access |
-|--------|----------|-------------|--------|
-| GET | `/api/products` | List with search, pagination, category filter | All |
-| GET | `/api/products/:id` | Get by ID with batches & stock | All |
-| POST | `/api/products` | Create product | Manager, Admin |
-| PATCH | `/api/products/:id` | Update product | Manager, Admin |
+З кореня репозиторію:
 
-### Batches
-| Method | Endpoint | Description | Access |
-|--------|----------|-------------|--------|
-| GET | `/api/batches` | List with expiry/status filters | All |
-| PATCH | `/api/batches/:id/status` | Change batch status | Manager, Admin |
-
-### Locations
-| Method | Endpoint | Description | Access |
-|--------|----------|-------------|--------|
-| GET | `/api/locations` | List with zone filter & occupancy info | All |
-| POST | `/api/locations` | Create / bulk-generate locations | Admin |
-| PATCH | `/api/locations/:id` | Block/unblock | Manager, Admin |
-
-### Stock Operations
-| Method | Endpoint | Description | Access |
-|--------|----------|-------------|--------|
-| GET | `/api/stock` | Current stock grouped by product → batch → location | All |
-| POST | `/api/stock/transfer` | Move stock between locations (transactional) | Operator, Manager |
-| POST | `/api/stock/adjust` | Inventory adjustment (+/−) with reason | Manager, Admin |
-
-### Inbound
-| Method | Endpoint | Description | Access |
-|--------|----------|-------------|--------|
-| POST | `/api/inbound` | Create inbound order | Manager |
-| POST | `/api/inbound/:id/receive` | Receive a line (creates batch + stock) | Operator, Manager |
-| PATCH | `/api/inbound/:id/complete` | Complete inbound order | Manager |
-
-### Outbound / Picking
-| Method | Endpoint | Description | Access |
-|--------|----------|-------------|--------|
-| POST | `/api/outbound` | Create outbound order | Manager |
-| POST | `/api/outbound/:id/allocate` | FEFO allocation (reserve stock) | Manager |
-| POST | `/api/outbound/:id/pick` | Confirm pick for a line | Operator |
-| PATCH | `/api/outbound/:id/dispatch` | Complete & dispatch | Manager |
-
-### Audit
-| Method | Endpoint | Description | Access |
-|--------|----------|-------------|--------|
-| GET | `/api/movements` | Movement log with date/batch/user filters | All |
-
----
-
-## Quickstart
-
-### Вимоги
-
-- Node.js 18+
-- Docker та Docker Compose
-
-### 1. Запуск PostgreSQL та PgAdmin
-
-```bash
+```powershell
 docker compose up -d
+if (!(Test-Path server/.env)) { Copy-Item .env.example server/.env }
 ```
 
-Перевірити готовність БД:
+Відредагуйте `server/.env`: підключення до БД і секрети JWT. Якщо файл уже існує, використайте поточні налаштування.
 
-```bash
-docker compose ps
-# postgres повинен мати статус "healthy"
-```
+У першому терміналі:
 
-PgAdmin буде доступний на `http://localhost:5050` (login: `admin@wms.local` / `admin`).
-
-### 2. Backend
-
-```bash
+```powershell
 cd server
-```
-
-Створити `.env` з `.env.example`:
-
-```bash
-# Linux / macOS
-cp .env.example .env
-
-# Windows (CMD)
-copy .env.example .env
-```
-
-```bash
-npm install
-npx prisma migrate dev --name init
-npx prisma db seed
+npm ci
+npm run prisma:generate
+npx prisma migrate deploy
 npm run dev
 ```
 
-API: `http://localhost:5000`
-Prisma Studio: `npx prisma studio` → `http://localhost:5555`
+Демонстраційний набір завантажується окремою командою `npm run prisma:seed` у каталозі `server`. **Ця команда очищає дані обраної БД**; запускайте її лише для окремої навчальної або демонстраційної бази. Вона створює 6 користувачів, 15 товарів, 21 комірку, 26 партій, 3 надходження, 14 замовлень, 8 повернень і 83 записи журналу всіх 13 типів. Приймання, резервування, відбір, скасування, повернення, перевірки якості й списання виконуються сервісами застосунку. Наприкінці автоматично звіряються фізичні залишки, резерви та карантинні утримання. [Готова послідовність показу та перелік демодокументів](DEMO_GUIDE.md).
 
-### 3. Frontend
+У другому терміналі:
 
-```bash
+```powershell
 cd client
-npm install
+npm ci
 npm run dev
 ```
 
-SPA: `http://localhost:5173`
+- Застосунок: [localhost:5173](http://localhost:5173).
+- API: [localhost:5000/health](http://localhost:5000/health).
+- PgAdmin у Docker Compose: [localhost:5050](http://localhost:5050).
 
----
+Тестові облікові записи після сідування:
 
-## Roadmap
+| Роль | Email | Пароль |
+| --- | --- | --- |
+| Адміністратор | admin@wms.local | admin123 |
+| Менеджер | manager@wms.local | manager123 |
+| Комірник | operator@wms.local | operator123 |
+| Аудитор | auditor@wms.local | admin123 |
 
-### Фаза 1 — Фундамент
+Для оновлення вже наявної бази потрібні `npm run prisma:generate` та `npx prisma migrate deploy` у `server`. Міграція додає `OutboundAllocation` і не переписує старі документи. Старі незавершені замовлення без плану відбору потрібно звірити вручну: відновити зв’язок резервів із замовленнями автоматично за попередньою моделлю неможливо. Інтерфейс позначає такі документи.
 
-- [ ] Ініціалізація `server/` (Express + TS + Prisma) та `client/` (Vite + React + Tailwind)
-- [ ] Prisma schema → перша міграція → seed (демо-склад: 3 зони, 50 комірок, 20 товарів, 30 партій)
-- [ ] Auth: login / refresh / RBAC middleware
-- [ ] CRUD: Products, Categories, Suppliers, Locations
+## Перевірки
 
-**Deliverable:** API з авторизацією та базовими довідниками, Prisma Studio для верифікації.
+```powershell
+# Сервер
+cd server
+npm run build
 
-### Фаза 2 — Партійний облік та складські операції
+# Клієнт, в іншому терміналі
+cd client
+npm run build
+```
 
-- [ ] Inbound flow: створення документа → приймання позицій → розміщення (Putaway)
-- [ ] Stock transfer (транзакційне переміщення з row-lock)
-- [ ] Picking flow: FEFO-алокація → резервування → підтвердження збору → dispatch
-- [ ] StockMovement — логування кожної зміни (immutable audit)
-- [ ] Inventory adjustment (коригування за результатами інвентаризації)
+Для інтеграційних тестів створіть **окрему БД з назвою, яка закінчується на `_test`**, і застосуйте до неї міграції:
 
-**Deliverable:** повний серверний цикл приймання → зберігання → відвантаження, перевірений через Postman/Thunder Client.
+```powershell
+cd server
+$env:DATABASE_URL = 'postgresql://postgres:postgrespassword@localhost:5432/wms_test?schema=public'
+npx prisma migrate deploy
+$env:TEST_DATABASE_URL = $env:DATABASE_URL
+npm test
+```
 
-### Фаза 3 — Frontend SPA
+Перед запуском тестів установіть залежності обох частин (`npm ci` у `server` і `client`): набір сесій використовує фактичний клієнтський Axios і Zustand з імітацією транспорту, без мережі та браузера.
 
-- [ ] Layout: sidebar + header + routing
-- [ ] Dashboard: зведені залишки, виділення товарів з критичним строком придатності
-- [ ] Inbound page: форма приймання зі сканером
-- [ ] Inventory page: таблиця залишків (group by product → batch → location)
-- [ ] Picking page: маршрутний лист із покроковим підтвердженням
-- [ ] Movements log: фільтрований журнал аудиту
+Тести не використовують `DATABASE_URL` як запасний варіант без явно заданого `TEST_DATABASE_URL`. Вони створюють свої записи з унікальним префіксом і прибирають їх після виконання.
 
-**Deliverable:** працюючий SPA, підключений до API, з основними CRUD та складськими операціями.
+Регресійний набір перевіряє відкат усіх рядків при нестачі, FEFO і непридатні партії, збереження багатопартійного плану, частковий відбір, передчасне та повторне відвантаження, конкурентне резервування останнього залишку, захист резервів при коригуванні й переміщенні, часткове приймання та точні дробові кількості. Додаткові сценарії охоплюють скасування, повернення, карантинні утримання, контроль якості, часткове й повне списання, захист неперевірених і допущених одиниць, спільні комірки, прострочений відхилений товар, дублікати UUID, гонки списання/відхилення та відкат при помилці збереження аудиту.
 
-### Фаза 4 — Сканер, друк, оптимізація
+Станом на 01.12.2026: збірки клієнта й сервера пройшли; набір — 52 успішні перевірки (50 сценаріїв і 2 загальні перевірки). Нові сценарії перевіряють збереження партії при доприйманні, календарні дати, дробові кількості, непридатні партії, тип події розміщення, відповіді 404 та відновлення сесії клієнта: одночасні 401, запізнілі відповіді, помилку мережі, вихід під час оновлення й зміну облікового запису. Окремо перевірено HTTP-права й валідацію якості та списання, повторні запити, кількісні обмеження, утримання карантину та доступність лише допущеної кількості для FEFO. Міграції перевірено на поверненнях, створених до оновлення, зі збереженням залишків і рішень. Фактичний запуск тестів проводився на ізольованому локальному PostgreSQL 18.6; контейнер PostgreSQL 16 у цьому сеансі не перевірявся. У браузері перевірено основні складські сценарії, часткове й повне списання відхиленого залишку, обов’язкову причину, захист від перевищення кількості та історію списань після перезавантаження й у загальному журналі.
 
-- [ ] `useBarcodeScanner` хук (USB HID-сканер як клавіатура + camera fallback)
-- [ ] Генерація та друк етикеток (штрихкоди комірок, стікери партій) — bwip-js + PDF
-- [ ] Responsive mobile layout для планшетів комірників
-- [ ] Cron-задача: автоматична зміна статусу партій на `EXPIRED`
+## Коротке дослідження WMS
+
+**Що є основою WMS.** WMS керує складськими операціями від надходження до відвантаження. Для курсової це означає узгоджений облік місця, партії, кількості й дій працівника, а також завершений потік документів. SAP описує приймання, розміщення, керування запасами, відбір та відвантаження як типові складові WMS. [Джерело: SAP — What is a WMS?](https://www.sap.com/resources/what-is-a-warehouse-management-system-wms)
+
+**Простір складу.** Для цього проєкту достатньо моделі «один склад → функціональна зона → адресна комірка» з полями проходу, стелажа, полиці й місця. Окремі зони приймання, зберігання, відбору, відвантаження та карантину допомагають задавати дозволені операції. Microsoft описує профілі комірок і правила визначення місць для складської роботи; це корисна основа для майбутнього автоматичного розміщення. [Джерело: Microsoft — Configure locations](https://learn.microsoft.com/en-us/dynamics365/supply-chain/warehousing/tasks/configure-locations-wms-enabled-warehouse)
+
+**FEFO.** Сортування за найближчим терміном придатності та заборона відбору простроченого товару — окремі правила. Microsoft прямо описує FEFO та додаткову перевірку прострочення. У цьому проєкті обидва правила застосовуються разом, а резерв належить конкретній позиції замовлення. [Джерело: Microsoft — Picking by FEFO](https://learn.microsoft.com/en-us/dynamics365/business-central/warehouse-picking-by-fefo)
+
+**Перерахунок запасів.** Cycle counting — організований перерахунок окремих адрес із фіксацією результатів і розбіжностей. Реалізоване тут ручне коригування з причиною є базовою операцією обліку; для повного процесу потрібні завдання на перерахунок, незалежний ввід результату та погодження розбіжностей. [Джерело: Microsoft — Cycle counting](https://learn.microsoft.com/en-us/dynamics365/supply-chain/warehousing/cycle-counting)
+
+**Ідентифікація вантажів.** GS1 використовує SSCC для ідентифікації логістичних одиниць на кшталт палети або короба. Внутрішній код партії, штрихкод товару й код комірки мають різне призначення; поточні коди проєкту не слід називати сертифікованою реалізацією GS1. [Джерело: GS1 — Logistics units and SSCC](https://support.gs1.org/support/solutions/articles/43000734289-what-is-a-logistics-unit-and-how-is-it-identified-)
+
+**Надійність.** PostgreSQL `Serializable` захищає від аномалій одночасних транзакцій, але конфлікти потрібно обробляти повторним виконанням усієї операції. Це обґрунтовує використаний тут підхід до конкурентного резервування. [Джерело: PostgreSQL 16 — Transaction isolation](https://www.postgresql.org/docs/16/transaction-iso.html)
+
+Практичний висновок для цієї курсової: варто показати наскрізний сценарій, коректні залишки, прив’язані до замовлення резерви та простежуваність. Мікросервіси, Kafka, роботизована техніка й пошук оптимальних маршрутів можна описати як розвиток. Наявний Express-застосунок із модулями сервісів і PostgreSQL відповідає поточному масштабу роботи.
+
+## Що уточнено в початковому описі від ШІ
+
+- Незмінний журнал подій і подвійний облік залишків — різні моделі. Тут транзакційні залишки та журнал подій; реконструкція всього складу сумуванням кожної події не реалізована. Резервування та відвантаження не є додатковим фізичним списанням.
+- Не всі товари потребують строку придатності. Поточна модель спеціально орієнтована на партійні товари з обов’язковим терміном; для універсального складу поле варто зробити необов’язковим і додати FIFO.
+- Точний фізичний об’єм, вантажопідйомність і сумісність товарних груп потребують додаткових даних. Поле `maxWeightKg` зараз інформаційне; автоматичної перевірки ваги немає.
+- Показник «зайняті комірки» означає частку адрес із товаром, а не об’ємне заповнення складу. Кілограми, штуки й упаковки не підсумовуються в один загальний KPI.
+- Твердження про фіксовану частку вартості відбору або гарантовану затримку сканування не використовуються без окремих вимірювань та джерел.
+
+## Подальший розвиток
+
+1. Ключі ідемпотентності для часткового відбору, приймання та звичайних переміщень.
+2. Завдання на інвентаризацію з погодженням розбіжностей, загальне списання інших типів запасів та корекція помилкових рішень якості.
+3. Друк етикеток, імпорт/експорт CSV, розбір складених GS1-кодів.
+4. Правила розміщення за вагою, об’ємом, сумісністю й температурою; поповнення зони відбору.
+5. Кілька складів, палети/LPN, хвилі відбору, інтеграції з ERP і перевізниками.
+
+Фонове переведення статусу партії в `EXPIRED` ще не реалізоване: резервування й відбір перевіряють дату безпосередньо. Застосунок має демонстраційні облікові записи, стандартні локальні налаштування секретів та відкритий CORS; налаштування для публічного розгортання потребують окремої роботи.

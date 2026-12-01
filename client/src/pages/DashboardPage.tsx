@@ -1,274 +1,105 @@
-import React from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../api/client.js';
-import { StockItem, Batch, StockMovement, Location } from '../types/index.js';
-import {
-  Boxes,
-  AlertTriangle,
-  MapPin,
-  TrendingUp,
-  Clock,
-  ArrowRight,
-  CheckCircle2,
-  AlertOctagon,
-} from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { ArrowDownToLine, ArrowRight, ArrowUpFromLine, Clock3, AlertTriangle, Boxes, MapPin } from 'lucide-react';
+import { api } from '../api/client.js';
+import type { StockItem, Batch, StockMovement, Location, OutboundOrder, InboundOrder } from '../types/index.js';
+import { movementLabels, formatQuantity, unitLabel } from '../lib/warehouse.js';
+import { QueryError } from '../components/QueryError.js';
 
-export const DashboardPage: React.FC = () => {
-  const { data: stock = [], isLoading: loadingStock } = useQuery<StockItem[]>({
-    queryKey: ['stock'],
-    queryFn: async () => (await api.get('/stock')).data,
+export function DashboardPage() {
+  const stockQuery = useQuery<StockItem[]>({ queryKey: ['stock'], queryFn: async () => (await api.get('/stock')).data });
+  const batchQuery = useQuery<Batch[]>({ queryKey: ['batches'], queryFn: async () => (await api.get('/batches')).data });
+  const locationQuery = useQuery<Location[]>({ queryKey: ['locations'], queryFn: async () => (await api.get('/locations')).data });
+  const movementQuery = useQuery<StockMovement[]>({ queryKey: ['movements', { limit: 5 }], queryFn: async () => (await api.get('/movements?limit=5')).data });
+  const outboundQuery = useQuery<OutboundOrder[]>({ queryKey: ['outbound-orders'], queryFn: async () => (await api.get('/outbound')).data });
+  const inboundQuery = useQuery<InboundOrder[]>({ queryKey: ['inbound-orders'], queryFn: async () => (await api.get('/inbound')).data });
+  const queries = [stockQuery, batchQuery, locationQuery, movementQuery, outboundQuery, inboundQuery];
+  const loading = queries.some((q) => q.isPending);
+  const stock = stockQuery.data || [];
+  const batches = batchQuery.data || [];
+  const locations = locationQuery.data || [];
+  const now = Date.now();
+  const stockedBatches = batches.filter((batch) => batch.stockItems?.some((item) => Number(item.quantity) > 0));
+  const expired = stockedBatches.filter((batch) => new Date(batch.expiryDate).getTime() <= now || batch.status === 'EXPIRED');
+  const expiring = stockedBatches.filter((batch) => {
+    const time = new Date(batch.expiryDate).getTime();
+    return batch.status === 'ACTIVE' && time > now && time <= now + 30 * 86400000;
   });
-
-  const { data: batches = [] } = useQuery<Batch[]>({
-    queryKey: ['batches'],
-    queryFn: async () => (await api.get('/batches')).data,
-  });
-
-  const { data: locations = [] } = useQuery<Location[]>({
-    queryKey: ['locations'],
-    queryFn: async () => (await api.get('/locations')).data,
-  });
-
-  const { data: movements = [] } = useQuery<StockMovement[]>({
-    queryKey: ['movements', { limit: 5 }],
-    queryFn: async () => (await api.get('/movements?limit=5')).data,
-  });
-
-  // Calculate statistics
-  const totalQuantity = stock.reduce(
-    (sum, item) => sum + Number(item.quantity),
-    0
-  );
-
-  const totalReserved = stock.reduce(
-    (sum, item) => sum + Number(item.reservedQuantity),
-    0
-  );
-
-  // Expiring soon (< 30 days)
-  const now = new Date();
-  const expiringBatches = batches.filter((b) => {
-    const exp = new Date(b.expiryDate);
-    const diffDays = Math.ceil((exp.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
-    return diffDays <= 30;
-  });
+  const attention = [...new Map([...expired, ...expiring].map((batch) => [batch.id, batch])).values()]
+    .sort((a, b) => new Date(a.expiryDate).getTime() - new Date(b.expiryDate).getTime());
+  const skuCount = new Set(stock.filter((item) => Number(item.quantity) > 0).map((item) => item.batch.productId)).size;
+  const occupied = new Set(stock.filter((item) => Number(item.quantity) > 0).map((item) => item.locationId)).size;
+  const openInbound = (inboundQuery.data || []).filter((order) => ['DRAFT', 'IN_PROGRESS'].includes(order.status)).length;
+  const openOutbound = (outboundQuery.data || []).filter((order) => ['DRAFT', 'IN_PROGRESS'].includes(order.status)).length;
+  const stats = [
+    { label: 'Товарів на складі', value: skuCount, detail: 'Унікальних артикулів / SKU', icon: Boxes },
+    { label: 'Зайнято комірок', value: occupied + ' / ' + locations.length, detail: locations.length ? Math.round(occupied / locations.length * 100) + '% адрес із залишками' : 'Комірки ще не створені', icon: MapPin },
+    { label: 'Очікують приймання', value: openInbound, detail: 'Незавершених накладних', icon: ArrowDownToLine },
+    { label: 'До відвантаження', value: openOutbound, detail: 'Незавершених замовлень', icon: ArrowUpFromLine },
+  ];
+  if (queries.some((q) => q.isError)) return <div className="space-y-5"><h1 className="page-title">Огляд складу</h1><QueryError onRetry={() => { queries.forEach((q) => void q.refetch()); }} /></div>;
 
   return (
-    <div className="space-y-6">
-      {/* Top Welcome & KPI row */}
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
-          Панель управління складом
-        </h1>
-        <p className="text-sm text-slate-500 mt-1">
-          Оперативний стан запасів, контроль партій та аналітика FEFO
-        </p>
+    <div className="space-y-7">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div><h1 className="page-title">Огляд складу</h1><p className="page-description">Запаси, поточні операції та партії, що потребують уваги.</p></div>
+        <Link to="/inbound" className="btn-secondary"><ArrowDownToLine size={15} />Перейти до приймання</Link>
       </div>
-
-      {/* KPI Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-5">
-        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex items-center justify-between">
-          <div>
-            <p className="text-xs font-semibold text-slate-500 uppercase">Загальний залишок</p>
-            <h3 className="text-2xl font-bold text-slate-900 mt-1">
-              {loadingStock ? '...' : totalQuantity.toLocaleString()} <span className="text-xs font-normal text-slate-500">од.</span>
-            </h3>
-            <p className="text-xs text-blue-600 mt-1 font-medium">
-              Зарезервовано: {totalReserved} од.
-            </p>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {stats.map(({ label, value, detail, icon: Icon }) => (
+          <div key={label} className="panel p-5">
+            <div className="flex items-center justify-between gap-2"><p className="text-xs text-neutral-500">{label}</p><Icon size={16} strokeWidth={1.5} className="text-neutral-400" /></div>
+            <p className="mt-5 text-3xl font-semibold tracking-tight">{loading ? '…' : value}</p>
+            <p className="mt-2 text-[11px] text-neutral-500">{detail}</p>
           </div>
-          <div className="w-12 h-12 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
-            <Boxes className="w-6 h-6" />
-          </div>
-        </div>
-
-        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex items-center justify-between">
-          <div>
-            <p className="text-xs font-semibold text-slate-500 uppercase">Активні партії</p>
-            <h3 className="text-2xl font-bold text-slate-900 mt-1">
-              {batches.filter((b) => b.status === 'ACTIVE').length}
-            </h3>
-            <p className="text-xs text-emerald-600 mt-1 font-medium flex items-center gap-1">
-              <CheckCircle2 className="w-3.5 h-3.5" /> Всі доступні для FEFO
-            </p>
-          </div>
-          <div className="w-12 h-12 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
-            <TrendingUp className="w-6 h-6" />
-          </div>
-        </div>
-
-        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex items-center justify-between">
-          <div>
-            <p className="text-xs font-semibold text-slate-500 uppercase">Спливає термін (&lt;30д)</p>
-            <h3 className="text-2xl font-bold text-amber-600 mt-1">
-              {expiringBatches.length}
-            </h3>
-            <p className="text-xs text-amber-700 font-medium mt-1">
-              Пріоритет відбору FEFO
-            </p>
-          </div>
-          <div className="w-12 h-12 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
-            <AlertTriangle className="w-6 h-6" />
-          </div>
-        </div>
-
-        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex items-center justify-between">
-          <div>
-            <p className="text-xs font-semibold text-slate-500 uppercase">Комірки складу</p>
-            <h3 className="text-2xl font-bold text-slate-900 mt-1">
-              {locations.length}
-            </h3>
-            <p className="text-xs text-slate-500 mt-1">
-              Заблоковано: {locations.filter((l) => l.isBlocked).length}
-            </p>
-          </div>
-          <div className="w-12 h-12 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
-            <MapPin className="w-6 h-6" />
-          </div>
-        </div>
+        ))}
       </div>
-
-      {/* Main Grid: Critical Batches + Recent Activity */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Critical Batches Alert Column (FEFO Radar) */}
-        <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200/80 shadow-sm p-6">
-          <div className="flex items-center justify-between mb-4">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center">
-                <AlertOctagon className="w-4 h-4" />
-              </div>
-              <div>
-                <h2 className="text-base font-bold text-slate-900">
-                  Контроль термінів придатності (FEFO Radar)
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Партії, що вимагають першочергового відвантаження або ревізії
-                </p>
-              </div>
-            </div>
-            <Link
-              to="/inventory"
-              className="text-xs font-semibold text-blue-600 hover:text-blue-700 flex items-center gap-1"
-            >
-              Всі партії <ArrowRight className="w-3.5 h-3.5" />
-            </Link>
+      <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
+        <section className="panel overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 p-5">
+            <div><h2 className="text-sm font-semibold">Терміни придатності</h2><p className="mt-1 text-xs text-neutral-500">Партії із залишком · найближчі 30 днів і прострочені</p></div>
+            <Link to="/inventory" className="flex items-center gap-1 text-xs font-medium">Усі партії<ArrowRight size={14} /></Link>
           </div>
-
+          <div className="flex gap-5 border-b border-neutral-200 bg-neutral-50 px-5 py-3 text-xs">
+            <span className="flex items-center gap-1.5"><AlertTriangle size={13} />Прострочені: <b>{loading ? '…' : expired.length}</b></span>
+            <span>Спливають до 30 днів: <b>{loading ? '…' : expiring.length}</b></span>
+          </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-100 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                  <th className="py-2.5">Товар</th>
-                  <th className="py-2.5">Партія</th>
-                  <th className="py-2.5">Термін придатності</th>
-                  <th className="py-2.5">Залишок</th>
-                  <th className="py-2.5">Статус FEFO</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
-                {expiringBatches.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="py-8 text-center text-slate-400 text-xs">
-                      Немає критичних партій. Усі терміни в нормі!
-                    </td>
-                  </tr>
-                ) : (
-                  expiringBatches.map((batch) => {
-                    const exp = new Date(batch.expiryDate);
-                    const daysLeft = Math.ceil(
-                      (exp.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)
-                    );
-                    const isExpired = daysLeft < 0;
-
-                    return (
-                      <tr key={batch.id} className="hover:bg-slate-50/80 transition-colors">
-                        <td className="py-3 font-medium text-slate-900">
-                          {batch.product?.name || 'Н/Д'}
-                          <span className="block text-[11px] text-slate-400">
-                            {batch.product?.sku}
-                          </span>
-                        </td>
-                        <td className="py-3 font-mono text-xs font-semibold text-slate-700">
-                          {batch.batchNumber}
-                        </td>
-                        <td className="py-3 text-xs">
-                          {exp.toLocaleDateString('uk-UA')}
-                        </td>
-                        <td className="py-3 font-semibold text-slate-900">
-                          {batch.stockItems?.reduce(
-                            (s, i) => s + Number(i.quantity),
-                            0
-                          ) || 0}{' '}
-                          <span className="text-xs text-slate-400 font-normal">од.</span>
-                        </td>
-                        <td className="py-3">
-                          {isExpired ? (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-100 text-rose-800">
-                              Прострочено ({Math.abs(daysLeft)}д тому)
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800">
-                              Залишилось {daysLeft} дн.
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-neutral-200 text-[10px] uppercase tracking-wider text-neutral-500"><tr><th className="px-5 py-3 font-medium">Товар / партія</th><th className="px-4 py-3 font-medium">Придатний до</th><th className="px-4 py-3 text-right font-medium">Залишок</th><th className="px-5 py-3 font-medium">Стан</th></tr></thead>
+              <tbody className="divide-y divide-neutral-100">
+                {loading ? <tr><td colSpan={4} className="p-10 text-center text-neutral-500">Завантаження даних…</td></tr> :
+                  attention.length === 0 ? <tr><td colSpan={4} className="p-10 text-center text-neutral-500">Партій із критичним терміном немає.</td></tr> :
+                  attention.map((batch) => {
+                    const days = Math.ceil((new Date(batch.expiryDate).getTime() - now) / 86400000);
+                    const isExpired = new Date(batch.expiryDate).getTime() <= now || batch.status === 'EXPIRED';
+                    return <tr key={batch.id} className="hover:bg-neutral-50">
+                      <td className="px-5 py-4"><p className="font-medium">{batch.product?.name}</p><p className="mt-1 font-mono text-[10px] text-neutral-500">{batch.batchNumber}</p></td>
+                      <td className="whitespace-nowrap px-4 py-4">{new Date(batch.expiryDate).toLocaleDateString('uk-UA')}</td>
+                      <td className="px-4 py-4 text-right font-medium">{formatQuantity((batch.stockItems || []).reduce((sum, item) => sum + Number(item.quantity), 0))} <span className="font-normal text-neutral-500">{unitLabel(batch.product?.unit)}</span></td>
+                      <td className="px-5 py-4"><span className={isExpired ? 'badge border-neutral-600 bg-neutral-100 text-neutral-900' : 'badge'}>{isExpired && <AlertTriangle size={12} />}{isExpired ? 'Прострочено' : days + ' дн.'}</span></td>
+                    </tr>;
+                  })}
               </tbody>
             </table>
           </div>
-        </div>
-
-        {/* Recent Movements Log Preview */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-base font-bold text-slate-900">Останні рухи</h2>
-            <Link
-              to="/movements"
-              className="text-xs font-semibold text-blue-600 hover:text-blue-700 flex items-center gap-1"
-            >
-              Весь журнал <ArrowRight className="w-3.5 h-3.5" />
-            </Link>
-          </div>
-
-          <div className="space-y-4">
-            {movements.length === 0 ? (
-              <p className="text-xs text-slate-400 py-6 text-center">Рухів ще не зафіксовано</p>
-            ) : (
-              movements.map((m) => (
-                <div key={m.id} className="flex items-start gap-3 p-3 bg-slate-50/80 rounded-xl">
-                  <div className="w-7 h-7 rounded-lg bg-blue-100 text-blue-600 flex items-center justify-center flex-shrink-0 mt-0.5">
-                    <Clock className="w-3.5 h-3.5" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between">
-                      <p className="text-xs font-semibold text-slate-900 truncate">
-                        {m.type.replace('_', ' ')}
-                      </p>
-                      <span className="text-[10px] text-slate-400">
-                        {new Date(m.createdAt).toLocaleTimeString('uk-UA', {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-600 truncate mt-0.5">
-                      {m.batch?.product?.name || 'Товар'} ({Number(m.quantity)} од.)
-                    </p>
-                    <p className="text-[11px] text-slate-400 mt-0.5 truncate">
-                      {m.sourceLoc ? `${m.sourceLoc.code} → ` : ''}
-                      {m.targetLoc ? m.targetLoc.code : ''} · {m.user?.fullName}
-                    </p>
-                  </div>
+          <p className="border-t border-neutral-200 px-5 py-3 text-[11px] leading-relaxed text-neutral-500">FEFO резервує активні непрострочені партії з найближчим терміном. Прострочені партії потребують перевірки та списання.</p>
+        </section>
+        <section className="panel">
+          <div className="flex items-center justify-between border-b border-neutral-200 p-5"><h2 className="text-sm font-semibold">Останні операції</h2><Clock3 size={15} className="text-neutral-400" /></div>
+          <div className="divide-y divide-neutral-100 px-5">
+            {loading ? <p className="py-8 text-xs text-neutral-500">Завантаження…</p> : !(movementQuery.data?.length) ? <p className="py-8 text-xs text-neutral-500">Операцій ще не зафіксовано.</p> :
+              movementQuery.data.map((movement) => (
+                <div key={movement.id} className="py-4">
+                  <div className="flex items-center justify-between gap-3"><p className="text-xs font-medium">{movementLabels[movement.type]}</p><time className="whitespace-nowrap text-[10px] text-neutral-500">{new Date(movement.createdAt).toLocaleDateString('uk-UA', { day: '2-digit', month: '2-digit' })} · {new Date(movement.createdAt).toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit' })}</time></div>
+                  <p className="mt-1.5 text-xs leading-relaxed text-neutral-600">{movement.batch?.product?.name} · {formatQuantity(movement.quantity)} {unitLabel(movement.batch?.product?.unit)}</p>
+                  <p className="mt-1 text-[10px] text-neutral-500">{movement.user?.fullName}</p>
                 </div>
-              ))
-            )}
+              ))}
           </div>
-        </div>
+          <Link to="/movements" className="flex items-center justify-between border-t border-neutral-200 px-5 py-3.5 text-xs font-medium">Відкрити журнал<ArrowRight size={14} /></Link>
+        </section>
       </div>
     </div>
   );
-};
+}

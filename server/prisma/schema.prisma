@@ -36,10 +36,20 @@ enum MovementType {
   PUTAWAY
   INTERNAL_TRANSFER
   PICKING_RESERVATION
+  RESERVATION_RELEASE
   PICKING_CONFIRM
+  PICKING_RETURN
   OUTBOUND_DISPATCH
+  CUSTOMER_RETURN
+  RETURN_QUALITY_RELEASE
+  RETURN_QUALITY_REJECT
   INVENTORY_ADJUSTMENT
   WRITE_OFF
+}
+
+enum QualityDecision {
+  APPROVE
+  REJECT
 }
 
 enum OrderStatus {
@@ -61,6 +71,10 @@ model User {
   createdAt    DateTime        @default(now())
   updatedAt    DateTime        @updatedAt
   movements    StockMovement[]
+  cancelledOrders OutboundOrder[] @relation("OrderCancellation")
+  outboundReturns OutboundReturn[]
+  qualityInspections ReturnQualityInspection[]
+  returnWriteOffs ReturnWriteOff[]
 }
 
 // ─── Product catalog ──────────────────────────────────
@@ -114,6 +128,7 @@ model Batch {
   movements       StockMovement[]
   inboundLines    InboundLine[]
   outboundLines   OutboundLine[]
+  allocations     OutboundAllocation[]
 
   @@unique([productId, batchNumber])
   @@index([expiryDate])
@@ -136,6 +151,9 @@ model Location {
   stockItems    StockItem[]
   movementsFrom StockMovement[] @relation("SourceLocation")
   movementsTo   StockMovement[] @relation("TargetLocation")
+  allocations   OutboundAllocation[]
+  outboundReturns OutboundReturn[]
+  qualityDestinations ReturnQualityInspection[]
 }
 
 // ─── Stock on hand ────────────────────────────────────
@@ -187,6 +205,10 @@ model OutboundOrder {
   note           String?
   createdAt      DateTime       @default(now())
   completedAt    DateTime?
+  cancelledAt    DateTime?
+  cancellationReason String?
+  cancelledById  String?
+  cancelledBy    User? @relation("OrderCancellation", fields: [cancelledById], references: [id])
   lines          OutboundLine[]
 }
 
@@ -200,6 +222,81 @@ model OutboundLine {
   batch        Batch?        @relation(fields: [batchId], references: [id])
   requestedQty Decimal       @db.Decimal(12, 3)
   pickedQty    Decimal       @default(0) @db.Decimal(12, 3)
+  allocations  OutboundAllocation[]
+}
+
+// Each reservation belongs to one order line, batch and source location.
+// Keep it after picking so multi-batch shipments remain traceable.
+model OutboundAllocation {
+  id           String       @id @default(uuid())
+  lineId       String
+  line         OutboundLine @relation(fields: [lineId], references: [id], onDelete: Cascade)
+  batchId      String
+  batch        Batch        @relation(fields: [batchId], references: [id])
+  locationId   String
+  location     Location     @relation(fields: [locationId], references: [id])
+  allocatedQty Decimal      @db.Decimal(12, 3)
+  pickedQty    Decimal      @default(0) @db.Decimal(12, 3)
+  releasedQty  Decimal      @default(0) @db.Decimal(12, 3)
+  returnedQty  Decimal      @default(0) @db.Decimal(12, 3)
+  returns      OutboundReturn[]
+
+  @@unique([lineId, batchId, locationId])
+}
+
+// id is a client-generated request UUID: retrying a confirmed return cannot
+// increase stock twice. Allocation counters and this record change atomically.
+model OutboundReturn {
+  id           String @id
+  allocationId String
+  allocation   OutboundAllocation @relation(fields: [allocationId], references: [id], onDelete: Cascade)
+  locationId   String
+  location     Location @relation(fields: [locationId], references: [id])
+  quantity     Decimal @db.Decimal(12, 3)
+  reason       String
+  userId       String
+  user         User @relation(fields: [userId], references: [id])
+  createdAt    DateTime @default(now())
+  qualityRequired Boolean @default(false)
+  approvedQty  Decimal @default(0) @db.Decimal(12, 3)
+  rejectedQty  Decimal @default(0) @db.Decimal(12, 3)
+  writtenOffQty Decimal @default(0) @db.Decimal(12, 3)
+  qualityInspections ReturnQualityInspection[]
+  writeOffs ReturnWriteOff[]
+
+  @@index([allocationId, createdAt])
+}
+
+model ReturnQualityInspection {
+  id                  String @id
+  returnId            String
+  returned            OutboundReturn @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  decision            QualityDecision
+  quantity            Decimal @db.Decimal(12, 3)
+  targetLocationId    String?
+  targetLocation      Location? @relation(fields: [targetLocationId], references: [id], onDelete: Restrict)
+  identityMatched     Boolean
+  packagingIntact     Boolean
+  conditionAcceptable Boolean
+  note                String
+  inspectorId         String
+  inspector           User @relation(fields: [inspectorId], references: [id])
+  createdAt           DateTime @default(now())
+
+  @@index([returnId, createdAt])
+}
+
+model ReturnWriteOff {
+  id        String @id
+  returnId  String
+  returned  OutboundReturn @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  quantity  Decimal @db.Decimal(12, 3)
+  reason    String
+  userId    String
+  user      User @relation(fields: [userId], references: [id])
+  createdAt DateTime @default(now())
+
+  @@index([returnId, createdAt])
 }
 
 // ─── Audit log (immutable) ────────────────────────────

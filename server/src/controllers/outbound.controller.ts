@@ -31,7 +31,7 @@ export class OutboundController {
 
   static async allocateOrder(req: Request, res: Response, next: NextFunction) {
     try {
-      const result = await OutboundService.allocateOrder(String(req.params.id));
+      const result = await OutboundService.allocateOrder(String(req.params.id), req.user!.id);
       res.json(result);
     } catch (err) {
       next(err);
@@ -55,6 +55,23 @@ export class OutboundController {
     try {
       const result = await OutboundService.dispatchOrder(String(req.params.id), req.user!.id);
       res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async cancelOrder(req: Request, res: Response, next: NextFunction) {
+    try {
+      res.json(await OutboundService.cancelOrder(String(req.params.id), req.user!.id, req.body.reason));
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  static async returnStock(req: Request, res: Response, next: NextFunction) {
+    try {
+      const result = await OutboundService.returnStock({ ...req.body, orderId: String(req.params.id), userId: req.user!.id });
+      res.status(201).json(result);
     } catch (err) {
       next(err);
     }

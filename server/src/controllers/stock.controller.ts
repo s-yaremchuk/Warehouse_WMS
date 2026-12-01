@@ -27,13 +27,13 @@ export class StockController {
 
   static async allocateFefo(req: Request, res: Response, next: NextFunction) {
     try {
-      const { productId, quantity } = req.body;
-      if (!productId || !quantity) {
-        res.status(400).json({ error: 'productId та quantity обов’язкові' });
+      const { orderId } = req.body;
+      if (!orderId) {
+        res.status(400).json({ error: 'Для резервування потрібен orderId. Використайте /api/outbound/:id/allocate' });
         return;
       }
-      const allocations = await StockService.allocateFefo(productId, Number(quantity));
-      res.json(allocations);
+      const { OutboundService } = await import('../services/outbound.service.js');
+      res.json(await OutboundService.allocateOrder(orderId, req.user!.id));
     } catch (err) {
       next(err);
     }

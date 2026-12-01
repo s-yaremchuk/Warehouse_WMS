@@ -1,5 +1,6 @@
 import { prisma } from '../config/index.js';
 import { BatchStatus } from '@prisma/client';
+import { AppError } from '../utils/app-error.js';
 
 export class BatchService {
   static async getAll(filters?: { status?: BatchStatus; productId?: string; expiringSoonDays?: number }) {
@@ -44,13 +45,13 @@ export class BatchService {
           include: { location: true },
         },
         movements: {
-          include: { user: true, sourceLoc: true, targetLoc: true },
+          include: { user: { select: { id: true, fullName: true, email: true, role: true } }, sourceLoc: true, targetLoc: true },
           orderBy: { createdAt: 'desc' },
         },
       },
     });
 
-    if (!batch) throw new Error('Партію не знайдено');
+    if (!batch) throw new AppError('Партію не знайдено', 404);
     return batch;
   }
 
