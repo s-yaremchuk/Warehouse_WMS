@@ -2,6 +2,16 @@ import { Request, Response, NextFunction } from 'express';
 import { StockService } from '../services/stock.service.js';
 
 export class StockController {
+  static async getReplenishment(_req: Request, res: Response, next: NextFunction) {
+    try { res.json(await StockService.getReplenishment()); }
+    catch (error) { next(error); }
+  }
+
+  static async writeOff(req: Request, res: Response, next: NextFunction) {
+    try { res.json(await StockService.writeOff({ ...req.body, userId: req.user!.id })); }
+    catch (error) { next(error); }
+  }
+
   static async getCurrentStock(req: Request, res: Response, next: NextFunction) {
     try {
       const productId = req.query.productId as string | undefined;

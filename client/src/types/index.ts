@@ -109,6 +109,17 @@ export interface StockMovement {
   createdAt: string;
 }
 
+export interface ReplenishmentItem {
+  id: string;
+  sku: string;
+  name: string;
+  unit: string;
+  minStock: number;
+  availableQty: string | number;
+  shortageQty: string | number;
+  incomingQty: string | number;
+}
+
 export interface InboundLine {
   id: string;
   orderId: string;

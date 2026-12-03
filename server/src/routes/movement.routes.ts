@@ -7,5 +7,6 @@ const router = Router();
 router.use(authenticate);
 
 router.get('/', MovementController.getAll);
+router.get('/page', MovementController.getPage);
 
 export default router;

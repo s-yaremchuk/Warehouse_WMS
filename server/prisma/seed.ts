@@ -235,6 +235,13 @@ async function main() {
   }
   await prisma.location.update({ where: { id: locations['A-01-03'].id }, data: { isBlocked: true } });
 
+  const expiredKefir = await prisma.batch.findUniqueOrThrow({ where: { productId_batchNumber: {
+    productId: products['MLK-002'].id, batchNumber: 'LOT-KEFIR-EXPIRED',
+  } } });
+  await StockService.writeOff({ requestId: randomUUID(), batchId: expiredKefir.id,
+    locationId: locations['QRN-01'].id, quantity: 4, userId: manager1.id,
+    reason: 'Закінчився термін придатності; чотири пляшки кефіру вилучено зі складу' });
+
   // Приймання: завершений, частково прийнятий і ще не розпочатий документи.
   const inbound = async (number: string, note: string, lines: Array<[string, number]>) => InboundService.createOrder({
     documentNumber: number, note,

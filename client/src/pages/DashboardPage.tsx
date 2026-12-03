@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { ArrowDownToLine, ArrowRight, ArrowUpFromLine, Clock3, AlertTriangle, Boxes, MapPin } from 'lucide-react';
 import { api } from '../api/client.js';
-import type { StockItem, Batch, StockMovement, Location, OutboundOrder, InboundOrder } from '../types/index.js';
+import type { StockItem, Batch, StockMovement, Location, OutboundOrder, InboundOrder, ReplenishmentItem } from '../types/index.js';
 import { movementLabels, formatQuantity, unitLabel } from '../lib/warehouse.js';
 import { QueryError } from '../components/QueryError.js';
 
@@ -13,7 +13,8 @@ export function DashboardPage() {
   const movementQuery = useQuery<StockMovement[]>({ queryKey: ['movements', { limit: 5 }], queryFn: async () => (await api.get('/movements?limit=5')).data });
   const outboundQuery = useQuery<OutboundOrder[]>({ queryKey: ['outbound-orders'], queryFn: async () => (await api.get('/outbound')).data });
   const inboundQuery = useQuery<InboundOrder[]>({ queryKey: ['inbound-orders'], queryFn: async () => (await api.get('/inbound')).data });
-  const queries = [stockQuery, batchQuery, locationQuery, movementQuery, outboundQuery, inboundQuery];
+  const replenishmentQuery = useQuery<ReplenishmentItem[]>({ queryKey: ['stock', 'replenishment'], queryFn: async () => (await api.get('/stock/replenishment')).data });
+  const queries = [stockQuery, batchQuery, locationQuery, movementQuery, outboundQuery, inboundQuery, replenishmentQuery];
   const loading = queries.some((q) => q.isPending);
   const stock = stockQuery.data || [];
   const batches = batchQuery.data || [];
@@ -54,6 +55,20 @@ export function DashboardPage() {
           </div>
         ))}
       </div>
+      <section className="panel overflow-hidden" aria-labelledby="replenishment-title">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-neutral-200 p-5">
+          <div><h2 id="replenishment-title" className="text-sm font-semibold">Нижче мінімального запасу <span className="ml-1 text-neutral-500">{loading ? '…' : (replenishmentQuery.data || []).length}</span></h2>
+            <p className="mt-1 max-w-3xl text-xs leading-relaxed text-neutral-500">Доступний до відбору товар без резервів, карантину, прострочених партій і заблокованих комірок. Очікуване приймання ще не включено до доступного залишку.</p></div>
+          <Link to="/inbound" className="flex items-center gap-1 text-xs font-medium">Надходження<ArrowRight size={14} /></Link>
+        </div>
+        <div className="overflow-x-auto"><table className="w-full text-left text-xs">
+          <thead className="border-b border-neutral-200 text-[10px] uppercase tracking-wider text-neutral-500"><tr><th className="px-5 py-3">Товар</th><th className="px-4 py-3 text-right">Доступно</th><th className="px-4 py-3 text-right">Мінімум</th><th className="px-4 py-3 text-right">До мінімуму</th><th className="px-5 py-3 text-right">Очікується</th></tr></thead>
+          <tbody className="divide-y divide-neutral-100">{loading ? <tr><td colSpan={5} className="p-7 text-neutral-500">Завантаження…</td></tr> : !(replenishmentQuery.data?.length) ? <tr><td colSpan={5} className="p-7 text-neutral-500">Товари із заданим мінімальним запасом забезпечені.</td></tr> : replenishmentQuery.data.map((product) => <tr key={product.id} className="hover:bg-neutral-50">
+            <td className="px-5 py-3"><Link className="font-medium underline-offset-4 hover:underline" to={'/inventory?search=' + encodeURIComponent(product.sku)}>{product.name}</Link><p className="mt-1 font-mono text-[10px] text-neutral-500">{product.sku} · {unitLabel(product.unit)}</p></td>
+            <td className="px-4 py-3 text-right">{formatQuantity(product.availableQty)}</td><td className="px-4 py-3 text-right">{formatQuantity(product.minStock)}</td><td className="px-4 py-3 text-right font-semibold">{formatQuantity(product.shortageQty)}</td><td className="px-5 py-3 text-right text-neutral-500">{formatQuantity(product.incomingQty)}</td>
+          </tr>)}</tbody>
+        </table></div>
+      </section>
       <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
         <section className="panel overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 p-5">

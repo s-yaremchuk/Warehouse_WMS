@@ -3,7 +3,8 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { QueryError } from '../components/QueryError.js';
 import { useAuthStore } from '../store/authStore.js';
 import { zoneLabels, batchLabels, movableQuantity } from '../lib/warehouse.js';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
+import { StockWriteOffDialog } from '../components/StockWriteOffDialog.js';
 import { api } from '../api/client.js';
 import { StockItem, Location } from '../types/index.js';
 import { Modal } from '../components/Modal.js';
@@ -21,7 +22,10 @@ export const InventoryPage: React.FC = () => {
   const canManage = role === 'ADMIN' || role === 'MANAGER';
   const canOperate = canManage || role === 'OPERATOR';
   const queryClient = useQueryClient();
-  const [searchTerm, setSearchTerm] = useState('');
+  const [searchParams] = useSearchParams();
+  const [searchTerm, setSearchTerm] = useState(() => searchParams.get('search') || '');
+  const [writeOffStock, setWriteOffStock] = useState<StockItem | null>(null);
+  const [writeOffDocument, setWriteOffDocument] = useState('');
   const [selectedStock, setSelectedStock] = useState<StockItem | null>(null);
   const [targetLocationId, setTargetLocationId] = useState('');
   const [transferQty, setTransferQty] = useState('');
@@ -163,6 +167,7 @@ export const InventoryPage: React.FC = () => {
         <span className="text-xs text-neutral-500">Позицій: {filteredStock.length}</span>
       </div>
       {actionError && !adjustStock && <div role="alert" className="error-message">{actionError}</div>}
+      {writeOffDocument && <div role="status" className="rounded-md border border-neutral-300 bg-white p-3 text-sm">Товар списано. <Link className="underline underline-offset-4" to={'/movements?search=' + encodeURIComponent(writeOffDocument)}>Переглянути запис у журналі</Link></div>}
 
       {/* Stock Table */}
       <div className="bg-white rounded-md border border-neutral-200/80 overflow-hidden">
@@ -311,6 +316,8 @@ export const InventoryPage: React.FC = () => {
                           <span>Перемістити</span>
                         </button>
                         {canManage && <button onClick={() => { setAdjustStock(item); setActualQuantity(''); setReason(''); setActionError(''); }} className="mt-1 block w-full text-center text-[11px] text-neutral-600 underline underline-offset-4">Перерахувати</button>}
+                        {canManage && <button disabled={avail <= 0 || item.location.isBlocked} onClick={() => { setWriteOffDocument(''); setWriteOffStock(item); }} className="mt-2 block w-full text-center text-[11px] text-neutral-600 underline underline-offset-4">Списати</button>}
+                        <Link to={'/movements?batchId=' + item.batchId} className="mt-2 block text-[11px] text-neutral-500 underline underline-offset-4">Історія партії</Link>
                       </td>
                     </tr>
                   );
@@ -321,6 +328,10 @@ export const InventoryPage: React.FC = () => {
         </div>
       </div>
 
+      {writeOffStock && <StockWriteOffDialog stock={writeOffStock} onClose={() => setWriteOffStock(null)} onSuccess={(document) => {
+        ['stock', 'batches', 'movements', 'locations'].forEach((key) => void queryClient.invalidateQueries({ queryKey: [key] }));
+        setWriteOffStock(null); setWriteOffDocument(document);
+      }} />}
       {adjustStock && <Modal title="Коригування після перерахунку" onClose={() => { if (!adjustMutation.isPending) setAdjustStock(null); }}>
         <form onSubmit={(event) => { event.preventDefault(); setActionError(''); adjustMutation.mutate(); }} className="space-y-4">
           <p className="text-sm">{adjustStock.batch.product?.name} · {adjustStock.batch.batchNumber} · {adjustStock.location.code}</p>

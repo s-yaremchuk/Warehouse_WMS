@@ -12,6 +12,7 @@ export async function verifyDemoData(prisma: PrismaClient) {
   ]);
   const covers = (actual: string[], expected: string[]) => expected.forEach((value) => assert(actual.includes(value), 'Missing demo case: ' + value));
   covers(movements.map((item) => item.type), Object.values(MovementType));
+  assert(movements.some((item) => item.type === 'WRITE_OFF' && item.referenceDoc?.startsWith('WO-')), 'General stock disposal demo');
   covers(batches.map((item) => item.status), Object.values(BatchStatus));
   covers(users.map((item) => item.role), Object.values(Role));
   covers(locations.map((item) => item.zone), Object.values(ZoneType));

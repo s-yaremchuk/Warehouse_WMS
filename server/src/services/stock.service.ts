@@ -6,6 +6,79 @@ import { inventoryTransaction } from '../utils/transaction.js';
 import { qualityHeldQuantity } from '../utils/quality-hold.js';
 
 export class StockService {
+  static async getReplenishment() {
+    // The same eligibility conditions as FEFO; incoming goods remain a separate column.
+    return prisma.$transaction(async (tx) => {
+      const now = new Date();
+      const products = await tx.product.findMany({
+        where: { minStock: { gt: 0 } }, orderBy: { sku: 'asc' },
+        select: { id: true, sku: true, name: true, unit: true, minStock: true,
+          batches: { where: { status: 'ACTIVE', expiryDate: { gt: now } }, select: {
+            stockItems: { where: { location: { isBlocked: false, zone: { in: ['STORAGE', 'PICKING'] } } },
+              select: { quantity: true, reservedQuantity: true } },
+          } },
+        },
+      });
+      const incoming = await tx.inboundLine.findMany({
+        where: { order: { status: { in: ['DRAFT', 'IN_PROGRESS'] } } },
+        select: { productId: true, expectedQty: true, receivedQty: true },
+      });
+      const pending = new Map<string, Decimal>();
+      for (const line of incoming) {
+        pending.set(line.productId, (pending.get(line.productId) || new Decimal(0))
+          .plus(Decimal.max(0, line.expectedQty.minus(line.receivedQty))));
+      }
+      return products.flatMap(({ batches, ...product }) => {
+        const availableQty = batches.flatMap((batch) => batch.stockItems).reduce((sum, stock) =>
+          sum.plus(Decimal.max(0, stock.quantity.minus(stock.reservedQuantity))), new Decimal(0));
+        const shortageQty = Decimal.max(0, new Decimal(product.minStock).minus(availableQty));
+        if (shortageQty.isZero()) return [];
+        return [{ ...product, availableQty, shortageQty, incomingQty: pending.get(product.id) || new Decimal(0) }];
+      });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+  }
+
+  static async writeOff(data: {
+    requestId: string; batchId: string; locationId: string; quantity: number; reason: string; userId: string;
+  }) {
+    const quantity = new Decimal(data.quantity);
+    const reason = data.reason.trim();
+    if (!quantity.isFinite() || !quantity.greaterThan(0) || quantity.decimalPlaces() > 3) {
+      throw new AppError('Кількість списання має бути додатною, до трьох десяткових знаків', 400);
+    }
+    if (reason.length < 3 || reason.length > 1000) throw new AppError('Вкажіть причину списання від 3 до 1000 символів', 400);
+    const referenceDoc = 'WO-' + data.requestId;
+    return inventoryTransaction(async (tx) => {
+      const previous = await tx.stockMovement.findUnique({ where: { id: data.requestId } });
+      if (previous) {
+        if (previous.type !== MovementType.WRITE_OFF || previous.referenceDoc !== referenceDoc ||
+            previous.batchId !== data.batchId || previous.sourceLocId !== data.locationId ||
+            previous.targetLocId !== null || !previous.quantity.equals(quantity) || previous.note !== reason || previous.userId !== data.userId) {
+          throw new AppError('Цей ID запиту вже використано для іншої операції');
+        }
+        return previous;
+      }
+      const stock = await tx.stockItem.findUnique({
+        where: { batchId_locationId: { batchId: data.batchId, locationId: data.locationId } },
+        include: { location: true },
+      });
+      if (!stock) throw new AppError('Залишок у цій комірці не знайдено', 404);
+      if (stock.location.isBlocked) throw new AppError('Комірка заблокована для операцій');
+      const held = await qualityHeldQuantity(tx, data.batchId, data.locationId);
+      const free = stock.quantity.minus(stock.reservedQuantity).minus(held);
+      if (quantity.greaterThan(free)) {
+        throw new AppError('Кількість перевищує вільний залишок. Резерви й повернення на контролі якості не можна списувати цією дією');
+      }
+      const remaining = stock.quantity.minus(quantity);
+      if (remaining.isZero()) await tx.stockItem.delete({ where: { id: stock.id } });
+      else await tx.stockItem.update({ where: { id: stock.id }, data: { quantity: remaining } });
+      return tx.stockMovement.create({ data: {
+        id: data.requestId, type: MovementType.WRITE_OFF, batchId: data.batchId,
+        sourceLocId: data.locationId, quantity, note: reason, userId: data.userId, referenceDoc,
+      } });
+    });
+  }
+
   static async getCurrentStock(productId?: string, locationId?: string) {
     const stocks = await prisma.stockItem.findMany({
       where: {

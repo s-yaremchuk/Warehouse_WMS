@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MovementType } from '@prisma/client';
 
 const quantity = z.number().finite().positive('Кількість має бути більшою за 0').multipleOf(0.001, 'Допускається не більше трьох десяткових знаків');
 
@@ -132,3 +133,24 @@ export const StockAdjustSchema = z.object({
 });
 
 export const StockAllocateSchema = z.object({ orderId: z.string().uuid() });
+
+export const StockWriteOffSchema = z.object({
+  requestId: z.string().uuid(),
+  batchId: z.string().uuid(),
+  locationId: z.string().uuid(),
+  quantity,
+  reason: z.string().trim().min(3, 'Вкажіть причину списання').max(1000),
+});
+
+export const MovementQuerySchema = z.object({
+  batchId: z.string().uuid().optional(),
+  userId: z.string().uuid().optional(),
+  type: z.nativeEnum(MovementType).optional(),
+  search: z.string().trim().max(200).optional(),
+  from: z.string().datetime().optional(),
+  to: z.string().datetime().optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  cursor: z.string().uuid().optional(),
+}).refine((value) => !value.from || !value.to || new Date(value.from).getTime() < new Date(value.to).getTime(), {
+  message: 'Початок періоду має передувати його закінченню',
+});
